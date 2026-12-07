@@ -1,27 +1,9 @@
 //! Conversation (thread) construction.
 //!
-//! Gmail exposes a server-side thread id via the `X-GM-THRID` IMAP extension,
-//! which we use when available. For every other provider we reconstruct threads
-//! locally from the `Message-ID` / `In-Reply-To` / `References` graph, falling
-//! back to a normalised subject match within the same account.
+//! Conversations are reconstructed from the `Message-ID`, `In-Reply-To`, and
+//! `References` headers within each account.
 
 use std::collections::HashMap;
-
-/// Strip reply/forward prefixes and list tags so related subjects compare equal.
-pub fn normalize_subject(subject: &str) -> String {
-    let mut s = subject.trim();
-    loop {
-        let lower = s.to_ascii_lowercase();
-        let stripped = ["re:", "fwd:", "fw:"]
-            .iter()
-            .find_map(|prefix| lower.strip_prefix(prefix).map(|_| &s[prefix.len()..]));
-        match stripped {
-            Some(rest) => s = rest.trim_start(),
-            None => break,
-        }
-    }
-    s.to_ascii_lowercase()
-}
 
 /// Normalise a `Message-ID` header value: strip surrounding angle brackets,
 /// whitespace and any leading/trailing noise such as `<>` in a References list.
@@ -41,16 +23,14 @@ pub struct ThreadInput {
     pub message_id: String,
     pub in_reply_to: String,
     pub references: Vec<String>,
-    pub subject: String,
 }
 
 /// Assign a conversation key to every message.
 ///
-/// Messages are linked when one's `In-Reply-To`/`References` names the other's
-/// `Message-ID`. Messages with no resolvable link fall back to a normalised
-/// subject match. Each connected component becomes one thread, keyed by the
-/// `Message-ID` of its earliest (lowest-id) member, or `local-<id>` when that
-/// member has no `Message-ID`.
+/// Link copies with the same `Message-ID` and messages with a common ancestor
+/// in `In-Reply-To` or `References`, including ancestors outside the cache.
+/// Each thread is keyed by the `Message-ID` of a root message in the cache,
+/// or `local-<id>` when that message has no `Message-ID`.
 pub fn assign_threads(messages: &[ThreadInput]) -> HashMap<i64, String> {
     let mut parent: Vec<usize> = (0..messages.len()).collect();
 
@@ -75,19 +55,16 @@ pub fn assign_threads(messages: &[ThreadInput]) -> HashMap<i64, String> {
     for (index, message) in messages.iter().enumerate() {
         let id = normalize_message_id(&message.message_id);
         if !id.is_empty() {
-            by_message_id.entry(id).or_insert(index);
+            let first = *by_message_id.entry(id).or_insert(index);
+            union(&mut parent, first, index);
         }
     }
 
-    // Link each message to any of its parents that we already have.
+    // Replies to a missing message can still share a thread with each other.
+    let mut missing_ancestors = HashMap::new();
     let mut linked = vec![false; messages.len()];
     for (index, message) in messages.iter().enumerate() {
-        let mut candidates: Vec<&str> = Vec::new();
-        if !message.in_reply_to.is_empty() {
-            candidates.push(&message.in_reply_to);
-        }
-        candidates.extend(message.references.iter().map(String::as_str));
-        for candidate in candidates {
+        for candidate in std::iter::once(&message.in_reply_to).chain(&message.references) {
             let parent_id = normalize_message_id(candidate);
             if parent_id.is_empty() {
                 continue;
@@ -97,24 +74,9 @@ pub fn assign_threads(messages: &[ThreadInput]) -> HashMap<i64, String> {
                     union(&mut parent, index, parent_index);
                     linked[index] = true;
                 }
-            }
-        }
-    }
-
-    // Subject fallback for messages with no resolvable parent.
-    let mut by_subject: HashMap<String, usize> = HashMap::new();
-    for (index, message) in messages.iter().enumerate() {
-        if linked[index] {
-            continue;
-        }
-        let subject = normalize_subject(&message.subject);
-        if subject.is_empty() {
-            continue;
-        }
-        match by_subject.get(&subject) {
-            Some(&first) => union(&mut parent, index, first),
-            None => {
-                by_subject.insert(subject, index);
+            } else {
+                let first_reply = *missing_ancestors.entry(parent_id).or_insert(index);
+                union(&mut parent, index, first_reply);
             }
         }
     }
@@ -165,28 +127,13 @@ pub fn assign_threads(messages: &[ThreadInput]) -> HashMap<i64, String> {
 mod tests {
     use super::*;
 
-    fn message(
-        id: i64,
-        message_id: &str,
-        in_reply_to: &str,
-        references: &[&str],
-        subject: &str,
-    ) -> ThreadInput {
+    fn message(id: i64, message_id: &str, in_reply_to: &str, references: &[&str]) -> ThreadInput {
         ThreadInput {
             id,
             message_id: message_id.to_string(),
             in_reply_to: in_reply_to.to_string(),
             references: references.iter().map(|s| s.to_string()).collect(),
-            subject: subject.to_string(),
         }
-    }
-
-    #[test]
-    fn strips_reply_prefixes() {
-        assert_eq!(normalize_subject("Re: Hello"), "hello");
-        assert_eq!(normalize_subject("FWD: Re: Hello"), "hello");
-        assert_eq!(normalize_subject("Re:Re:  Spaced  "), "spaced");
-        assert_eq!(normalize_subject("Plain"), "plain");
     }
 
     #[test]
@@ -200,9 +147,9 @@ mod tests {
     #[test]
     fn groups_a_reply_chain() {
         let messages = [
-            message(1, "root@x", "", &[], "Hello"),
-            message(2, "reply@x", "<root@x>", &["<root@x>"], "Re: Hello"),
-            message(3, "deep@x", "<reply@x>", &["<root@x>", "<reply@x>"], "Re: Hello"),
+            message(1, "root@x", "", &[]),
+            message(2, "reply@x", "<root@x>", &["<root@x>"]),
+            message(3, "deep@x", "<reply@x>", &["<root@x>", "<reply@x>"]),
         ];
         let threads = assign_threads(&messages);
         assert_eq!(threads[&1], "root@x");
@@ -214,8 +161,8 @@ mod tests {
     fn links_out_of_order_replies() {
         // The reply is cached before its parent.
         let messages = [
-            message(1, "reply@x", "<parent@x>", &["<parent@x>"], "Re: Hello"),
-            message(2, "parent@x", "", &[], "Hello"),
+            message(1, "reply@x", "<parent@x>", &["<parent@x>"]),
+            message(2, "parent@x", "", &[]),
         ];
         let threads = assign_threads(&messages);
         assert_eq!(threads[&1], "parent@x");
@@ -225,21 +172,21 @@ mod tests {
     #[test]
     fn merges_branches_that_share_a_parent() {
         let messages = [
-            message(1, "root@x", "", &[], "Hello"),
-            message(2, "a@x", "<root@x>", &["<root@x>"], "Re: Hello"),
-            message(3, "b@x", "<a@x>", &["<a@x>"], "Re: Hello"),
-            message(4, "c@x", "<b@x>", &["<b@x>"], "Re: Hello"),
+            message(1, "root@x", "", &[]),
+            message(2, "a@x", "<root@x>", &["<root@x>"]),
+            message(3, "b@x", "<a@x>", &["<a@x>"]),
+            message(4, "c@x", "<b@x>", &["<b@x>"]),
         ];
         let threads = assign_threads(&messages);
         assert!(threads.values().all(|t| t == "root@x"));
     }
 
     #[test]
-    fn falls_back_to_subject_for_orphans() {
+    fn keeps_replies_together_when_a_parent_is_missing() {
         let messages = [
-            message(1, "a@x", "", &[], "Re: Quarterly report"),
-            message(2, "b@x", "", &[], "Quarterly report"),
-            message(3, "c@x", "", &[], "Something else"),
+            message(1, "a@x", "<missing@x>", &[]),
+            message(2, "b@x", "", &["<missing@x>"]),
+            message(3, "c@x", "<elsewhere@x>", &[]),
         ];
         let threads = assign_threads(&messages);
         assert_eq!(threads[&1], threads[&2]);
@@ -247,12 +194,14 @@ mod tests {
     }
 
     #[test]
-    fn keeps_unrelated_subjects_separate() {
+    fn keeps_copies_with_the_same_message_id_together() {
         let messages = [
-            message(1, "a@x", "", &[], "Hello"),
-            message(2, "b@x", "", &[], "Goodbye"),
+            message(1, "a@x", "", &[]),
+            message(2, "a@x", "", &[]),
+            message(3, "b@x", "", &[]),
         ];
         let threads = assign_threads(&messages);
-        assert_ne!(threads[&1], threads[&2]);
+        assert_eq!(threads[&1], threads[&2]);
+        assert_ne!(threads[&1], threads[&3]);
     }
 }

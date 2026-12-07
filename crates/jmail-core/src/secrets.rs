@@ -30,14 +30,12 @@ fn entry(account: AccountId) -> Result<keyring::Entry> {
 /// Store the IMAP password for an account.
 pub fn store_password(db: &Db, account: AccountId, password: &str) -> Result<()> {
     if dev_fallback() {
-        tracing::warn!(
-            "STORING PASSWORD IN PLAINTEXT (dev fallback via {DEV_PLAINTEXT_ENV}=1)"
-        );
+        tracing::warn!("STORING PASSWORD IN PLAINTEXT (dev fallback via {DEV_PLAINTEXT_ENV}=1)");
         return db.set_secret(&key(account), password);
     }
-    entry(account)?.set_password(password).map_err(|error| {
-        Error::Config(format!("could not store password in keyring: {error}"))
-    })
+    entry(account)?
+        .set_password(password)
+        .map_err(|error| Error::Config(format!("could not store password in keyring: {error}")))
 }
 
 /// Load the IMAP password for an account, if stored.
@@ -64,6 +62,36 @@ pub fn delete_password(db: &Db, account: AccountId) -> Result<()> {
         Err(keyring::Error::NoEntry) => Ok(()),
         Err(error) => Err(Error::Config(format!(
             "could not delete password from keyring: {error}"
+        ))),
+    }
+}
+
+fn oauth_entry(account: AccountId) -> Result<keyring::Entry> {
+    keyring::Entry::new(SERVICE, &format!("oauth:{}", account.0))
+        .map_err(|error| Error::Config(format!("Could not open OAuth credential storage: {error}")))
+}
+
+pub fn store_refresh_token(account: AccountId, token: &str) -> Result<()> {
+    oauth_entry(account)?
+        .set_password(token)
+        .map_err(|error| Error::Config(format!("Could not store OAuth credential: {error}")))
+}
+
+pub fn load_refresh_token(account: AccountId) -> Result<Option<String>> {
+    match oauth_entry(account)?.get_password() {
+        Ok(token) => Ok(Some(token)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(Error::Config(format!(
+            "Could not read OAuth credential: {error}"
+        ))),
+    }
+}
+
+pub fn delete_refresh_token(account: AccountId) -> Result<()> {
+    match oauth_entry(account)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(Error::Config(format!(
+            "Could not remove OAuth credential: {error}"
         ))),
     }
 }

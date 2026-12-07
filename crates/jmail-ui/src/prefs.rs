@@ -4,15 +4,37 @@
 //! and the core can read the ones it needs (e.g. the poll interval) without
 //! depending on the UI.
 
-use jmail_core::Db;
+use std::collections::BTreeSet;
+
+use jmail_core::{AccountId, Db};
 
 pub const NOTIFICATIONS_ENABLED: &str = "notifications.enabled";
-pub const NOTIFICATIONS_INBOX_ONLY: &str = "notifications.inbox_only";
 pub const NOTIFICATIONS_GROUP: &str = "notifications.group_by_account";
-pub const REMOTE_IMAGES: &str = "reading.load_remote_images";
 pub const READABLE_COLORS: &str = "reading.force_readable_colors";
 pub const GNOME_ADDRESS_BOOK: &str = "compose.gnome_address_book";
 pub const POLL_INTERVAL: &str = "sync.poll_interval";
+const COLLAPSED_ACCOUNTS: &str = "sidebar.collapsed_accounts";
+
+pub fn collapsed_accounts(db: &Db) -> BTreeSet<AccountId> {
+    db.get_setting(COLLAPSED_ACCOUNTS)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|value| value.parse().ok().map(AccountId))
+        .collect()
+}
+
+pub fn save_collapsed_accounts(db: &Db, accounts: &BTreeSet<AccountId>) {
+    let value = accounts
+        .iter()
+        .map(|id| id.0.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Err(error) = db.set_setting(COLLAPSED_ACCOUNTS, &value) {
+        tracing::error!(%error, "could not save collapsed account folders");
+    }
+}
 
 pub fn get_bool(db: &Db, key: &str, default: bool) -> bool {
     match db.get_setting(key) {

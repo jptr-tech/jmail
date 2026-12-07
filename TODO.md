@@ -1,44 +1,22 @@
-# Jmail — TODO / Roadmap
+# Jmail roadmap
 
-Keyboard-driven GTK4 email client. Flatpak app id `tech.jptr.jmail`.
+Jmail uses libcosmic and Iced for its desktop UI. The Rust mail engine and
+SQLite cache live in `crates/jmail-core`, and the mock IMAP and SMTP servers
+live in `crates/jmail-mock-imap`.
 
-## Stack & decisions
-- **Rust + gtk-rs + libadwaita 1.8** (GNOME Platform 50 runtime).
-- **IMAP + SMTP**, Gmail via **OAuth2 XOAUTH2** (user-supplied Google client id/secret in Settings).
-- **WebKitGTK 6.0** for HTML mail (remote content blocked by default) — not wired yet.
-- **SQLite** (`rusqlite`, bundled, FTS5) local cache + **IMAP IDLE + 60s poll** sync.
-- Secrets in the **system keyring** (`keyring` crate), with `JMAIL_DEV_PLAINTEXT=1` fallback into a DB table.
-- Theme: UI accent follows the system (Adwaita `@accent_*`); brand color `#673AB7` lives in the icon/AppStream branding only.
+For current build, setup, and test instructions, see [README.md](README.md).
 
-## Layout
-- `crates/jmail-core` — engine, no GTK: models, `Db` (cache), `imap`, `sync`, `secrets`, `threading`, `events`.
-- `crates/jmail-ui` — GTK4/libadwaita app (binary `jmail`).
-- `crates/jmail-mock-imap` — dev/test IMAP server (lib + binary).
-- `data/` — `.desktop`, AppStream metainfo, icon.
-- `tech.jptr.jmail.yaml` — Flatpak manifest; `build-aux/flatpak/cargo-sources.json` (regenerated via `flatpak-cargo-generator.py`).
+## COSMIC migration
 
-## Build / run / test
-```sh
-# build + install Flatpak
-flatpak-builder --user --install --force-clean --assumeyes --disable-rofiles-fuse \
-  --state-dir=/tmp/opencode/jmail-state /tmp/opencode/jmail-build tech.jptr.jmail.yaml
-flatpak run tech.jptr.jmail
+- Native Windows and Linux builds use one COSMIC interface.
+- Account setup uses HTTPS autoconfig, Thunderbird ISPDB, and MX lookup.
+- Google and Microsoft authentication uses browser OAuth with PKCE.
+- The reader converts HTML to native formatted content and collapses quotes.
 
-# core tests (unit + integration against the mock)
-cargo test -p jmail-core
+## Historical milestones
 
-# dev mock IMAP+SMTP server (plaintext): add 127.0.0.1:1143 as IMAP in Settings
-# and the printed "Mock SMTP listening on 127.0.0.1:<port>" as the SMTP server.
-cargo run -p jmail-mock-imap -- --port 1143 [--tls] [--push-after N]
-
-# regenerate vendored crates after changing dependencies
-cargo generate-lockfile
-python3 flatpak-cargo-generator.py Cargo.lock -o build-aux/flatpak/cargo-sources.json
-```
-Env: `JMAIL_SEED=1` seeds demo accounts/messages; `JMAIL_DEV_PLAINTEXT=1` stores passwords in the DB (dev only).
-Cache: `~/.var/app/tech.jptr.jmail/data/jmail/cache.db`.
-
----
+The following milestones record the original GTK frontend and mail engine
+development.
 
 ## M0 — Scaffold + Flatpak shell  ✅ DONE
 - [x] Cargo workspace (`jmail-core`, `jmail-ui`), Flatpak manifest, cargo vendoring.

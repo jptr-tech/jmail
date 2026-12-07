@@ -7,13 +7,13 @@
   <summary>Fast, keyboard-driven email</summary>
   <description>
     <p>
-      Jmail is a GTK4 email client with Vim-style, Gmail-compatible keyboard
+      Jmail is a COSMIC email client with Vim-style, Gmail-compatible keyboard
       shortcuts, a joined inbox, a fast local cache and a Gmail-style
       conversation view.
     </p>
     <p>Features:</p>
     <ul>
-      <li>OAuth sign-in for Google, IMAP/SMTP for other providers</li>
+      <li>OAuth sign-in for Google and Microsoft, IMAP/SMTP for other providers</li>
       <li>Unified inbox across accounts with folders and special-use mailboxes</li>
       <li>Local SQLite cache with full-text search</li>
       <li>Automatic background sync with IMAP IDLE and polling fallback</li>

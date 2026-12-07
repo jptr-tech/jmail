@@ -11,11 +11,22 @@ name = "jmail"
 path = "src/main.rs"
 
 [dependencies]
-adw = { package = "libadwaita", version = "0.9", features = ["v1_8"] }
-async-channel.workspace = true
-gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["tokio", "winit", "multi-window", "markdown"] }
+dirs = "6"
+htmd = "0.5"
 jmail-core.workspace = true
+mime_guess = "2"
+notify-rust = "4"
+open = "5"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-webkit6.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["wayland", "x11"] }
+
+[target.'cfg(windows)'.dependencies]
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["wgpu"] }
+resvg = { version = "0.45", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

@@ -1,7 +1,6 @@
 //! Events emitted by the sync engine and consumed by the UI.
 //!
-//! The UI runs on the GLib main loop while the engine runs on Tokio; these
-//! messages are the only channel between them.
+//! These messages let the UI react to sync operations running on Tokio.
 
 use crate::account::AccountId;
 use crate::folder::FolderId;
@@ -19,7 +18,10 @@ pub enum Event {
     /// The folder list for an account changed.
     FoldersChanged { account: AccountId },
     /// A folder's message list changed (new mail, flags, deletions).
-    MessagesChanged { account: AccountId, folder: FolderId },
+    MessagesChanged {
+        account: AccountId,
+        folder: FolderId,
+    },
     /// A message body finished fetching. Unlike [`Event::MessagesChanged`] this
     /// does not change the message list, so only the reading pane needs to
     /// refresh.

@@ -61,6 +61,7 @@ impl Security {
 pub enum Provider {
     Google,
     Generic,
+    Microsoft,
 }
 
 impl Provider {
@@ -68,12 +69,14 @@ impl Provider {
         match self {
             Self::Google => 0,
             Self::Generic => 1,
+            Self::Microsoft => 2,
         }
     }
 
     pub fn from_i64(value: i64) -> Self {
         match value {
             0 => Self::Google,
+            2 => Self::Microsoft,
             _ => Self::Generic,
         }
     }

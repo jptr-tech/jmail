@@ -1,9 +1,6 @@
 # Flatpak manifest for Jmail.
 #
-# Regenerate the vendored crate sources after changing dependencies:
-#   cargo generate-lockfile
-#   python3 flatpak-cargo-generator.py Cargo.lock \
-#       -o build-aux/flatpak/cargo-sources.json
+# Run make flatpak-sources before invoking flatpak-builder directly.
 app-id: tech.jptr.jmail
 runtime: org.gnome.Platform
 runtime-version: '50'
@@ -14,9 +11,7 @@ sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 
 finish-args:
-  # Network is required for IMAP/SMTP; the session bus is needed to read the
-  # GNOME Online Accounts configured in System Settings and the address books
-  # used by recipient autocomplete.
+  # Mail, OAuth, discovery, and optional GNOME integration.
   - --share=network
   - --socket=wayland
   - --socket=fallback-x11
@@ -27,19 +22,17 @@ finish-args:
   - --talk-name=org.gnome.evolution.dataserver.AddressBook10
   - --talk-name=org.gnome.evolution.dataserver.Subprocess.Backend.*
   - --filesystem=xdg-download
-  - --metadata=X-DConf=migrate-path=/tech/jptr/jmail/
 
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
-    CARGO_HOME: /run/build/jmail/cargo
     CARGO_NET_OFFLINE: 'true'
 
 modules:
   - name: jmail
     buildsystem: simple
     build-commands:
-      - cargo build --release --offline --bin jmail
+      - cargo build --release --locked --offline --bin jmail
       - install -Dm755 target/release/jmail /app/bin/jmail
       - install -Dm644 data/tech.jptr.jmail.desktop
         /app/share/applications/tech.jptr.jmail.desktop
@@ -58,4 +51,10 @@ modules:
       - type: dir
         path: data
         dest: data
-      - build-aux/flatpak/cargo-sources.json
+      - type: file
+        path: build-aux/flatpak/cargo-config.toml
+        dest: .cargo
+        dest-filename: config.toml
+      - type: dir
+        path: build-aux/flatpak/vendor
+        dest: build-aux/flatpak/vendor

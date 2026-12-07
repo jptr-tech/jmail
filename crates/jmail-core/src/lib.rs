@@ -7,13 +7,16 @@ pub mod account;
 pub mod cache;
 pub mod contacts;
 pub mod credentials;
+pub mod discovery;
 pub mod error;
 pub mod events;
 pub mod folder;
+#[cfg(target_os = "linux")]
 pub mod goa;
 pub mod imap;
 pub mod markdown;
 pub mod message;
+pub mod oauth;
 pub mod outgoing;
 pub mod secrets;
 pub mod smtp;

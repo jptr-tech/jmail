@@ -1,209 +1,141 @@
 # Jmail
 
-The best GTK email client (for me at least :p)
+Jmail is a keyboard-driven email client built with libcosmic and Iced. It has a
+joined inbox, threaded conversations, an offline SQLite cache, and IMAP IDLE
+with polling as a fallback.
 
-## Features
+## Run on Windows
 
-- Joined Inbox across multiple accounts, adaptive three-pane layout.
-- Gmail-style vim keybindings (`j`/`k`, `o`, `e`, `#`, `s`, …).
-- HTML mail rendered with WebKitGTK.
-- Compose in **markdown** with live inline styling and a rendered preview.
-- Recipient autocomplete from people you have sent to and your GNOME address book.
-- GOA integration + custom IMAP support.
+Install Rust and the Visual Studio C++ build tools with a Windows SDK. Build
+and run from the repository root.
 
-## Requirements
+~~~powershell
+make run
+~~~
 
-- **Flatpak** — for the sandboxed build, or
-- A local toolchain: Rust, plus GTK4, libadwaita, and WebKitGTK development files.
-  On Fedora:
+Without Make, run `cargo run --locked --release -p jmail-ui`. Use `make run-debug`
+when you need debug assertions and symbols.
+For a release executable, run `cargo build --locked --release -p jmail-ui`.
+The binary is `target/release/jmail.exe` when using the default target directory.
+`make install` builds and installs Jmail under `%LOCALAPPDATA%\Jmail` and adds
+Jmail to the current user's Start menu. Run it again to update that installation.
+Windows builds use the native windowing and credential APIs. The mail reader
+converts HTML to formatted COSMIC content, including links and quote blocks.
+Sender CSS, scripts, and remote images are excluded.
 
-  ```sh
-  sudo dnf install gtk4-devel libadwaita-devel webkitgtk6.0-devel \
-      javascriptcoregtk6.0-devel libsoup3-devel
-  ```
+## Run on Linux
 
-## Running
-
-### Flatpak (recommended)
-
-```sh
-make flatpak     # build + install
-make run         # ...or run the cargo crate
+~~~sh
+make run
+# Or install a native build under ~/.local:
+make install
+# Or build and install the Flatpak:
+make flatpak
 flatpak run tech.jptr.jmail
+~~~
+
+A local Linux build needs the X11/Wayland development libraries and
+libxkbcommon. The Flatpak build prepares its locked Cargo dependencies with
+`make flatpak-sources` and then builds offline in the SDK. Existing GNOME
+Online Accounts in the Jmail cache and recipient suggestions from GNOME address
+books are supported on Linux.
+
+## Add an email account
+
+The first launch opens the account wizard. To add another account, choose
+**Settings → Add account**. Enter your email and choose **Find settings**.
+
+Jmail checks the domain's HTTPS autoconfig, Thunderbird's ISP database
+(ISPDB), and its DNS MX and SRV records. If those checks yield incomplete
+settings, Jmail probes common encrypted IMAP and SMTP endpoints under the
+email domain and domains inferred from its MX records without authenticating.
+When the system's MX lookup fails, Jmail can retry that domain lookup with
+Google Public DNS over HTTPS.
+
+Review the proposed settings and sign in or enter your mail password.
+Choose **Set up manually** for a local server or when discovery cannot find
+settings. Jmail verifies IMAP and any configured SMTP server before saving
+the account.
+
+### Google and Microsoft browser sign-in
+
+For a local OAuth setup, register a client under your own developer account
+and give Jmail the registration via environment variables. A distributed
+build can supply the same variables at build time.
+
+| Provider | Registration and settings |
+| --- | --- |
+| Google | Create a **Desktop app** OAuth client. Set `JMAIL_GOOGLE_CLIENT_ID` and `JMAIL_GOOGLE_CLIENT_SECRET` to the values in its downloaded client configuration. Enable the Gmail mail scope and add your login as a test user if your consent screen is in testing. |
+| Microsoft | Register a public mobile/desktop application. Set `JMAIL_MICROSOFT_CLIENT_ID` to its Application (client) ID. Register `http://localhost` as a desktop redirect URI and select the supported account types you want to sign in with. Enable the delegated Exchange Online IMAP and SMTP permissions. |
+
+On Windows, build in a fresh PowerShell session and then load your Google
+Desktop app JSON for the current session. Keep the JSON outside the repository.
+
+```powershell
+cargo build --locked --release -p jmail-ui
+.\setup-oauth.ps1 'C:\path\to\google-oauth.json'
+& .\target\release\jmail.exe
 ```
 
-`make flatpak` runs the equivalent of:
+If PowerShell reports that script execution is disabled, run
+`Set-ExecutionPolicy -Scope Process RemoteSigned` in that terminal and retry.
 
-```sh
-flatpak-builder --user --install --force-clean --assumeyes \
-  --disable-rofiles-fuse --state-dir=.flatpak-builder build-dir tech.jptr.jmail.yaml
-```
+The system browser handles consent. Jmail uses PKCE with a loopback callback,
+then stores the refresh token in the operating system's credential store.
+Gmail uses the `https://mail.google.com/` scope. Microsoft uses
+`IMAP.AccessAsUser.All`, `SMTP.Send`, and `offline_access`. Public Gmail
+distribution with full mailbox access requires Google's verification. For an
+External app in Testing, Google's Gmail refresh tokens expire after seven days.
+On Microsoft 365 accounts, SMTP AUTH must be enabled for the mailbox.
 
-### Locally with Cargo
+[Google desktop app OAuth documentation](https://developers.google.com/identity/protocols/oauth2/native-app)
+· [Gmail XOAUTH2 documentation](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol)
+· [Microsoft mail OAuth documentation](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth)
 
-```sh
-make run         # = cargo run -p jmail-ui
-```
+## Develop with a mock mailbox
 
-Other targets: `make test`, `make mock`, `make clean`, `make help`.
+~~~sh
+cargo run --locked -p jmail-mock-imap -- --push-after 15
+~~~
 
-The cache lives at `~/.local/share/jmail/cache.db` (local runs) or
-`~/.var/app/tech.jptr.jmail/data/jmail/cache.db` (Flatpak).
+Use **Configure manually** in the wizard. Enter `you@example.com` for the
+email and username, `hunter2` for the password, and the following servers.
 
-Useful environment variables:
+| | Host | Port | Security |
+| --- | --- | --- | --- |
+| IMAP | `127.0.0.1` | `1143` | None |
+| SMTP | `127.0.0.1` | `2525` | None |
 
-| Variable                | Effect                                                        |
-|-------------------------|---------------------------------------------------------------|
-| `JMAIL_DEV_PLAINTEXT=1` | Store passwords in the DB instead of the system keyring (dev). |
-| `JMAIL_SEED=1`          | Insert demo accounts/messages on first launch.                 |
-| `RUST_LOG=debug`        | Verbose sync-engine and IMAP connect/auth logging.             |
+The mock supports `--port`, `--smtp-port`, `--tls`, and `--push-after`.
+It captures outgoing messages and provides Inbox, Sent, Drafts, and other
+folders for testing.
 
-## Test server
+| Variable | Effect |
+| --- | --- |
+| `JMAIL_DATA_DIR` | Overrides the data directory for a local run. Windows defaults to `%APPDATA%\jmail` and Linux to `$XDG_DATA_HOME/jmail` or `~/.local/share/jmail`. |
+| `JMAIL_DEV_PLAINTEXT=1` | Stores mock passwords in the local database for development and tests without an OS credential store. OAuth tokens still use the credential store. |
+| `JMAIL_SEED=1` | Seeds demo accounts and messages. |
+| `RUST_LOG=debug` | Enables verbose logging. |
 
-A mock IMAP server ships in the workspace (`crates/jmail-mock-imap`) with a
-canned mailbox and live IDLE push — perfect for trying the app without a real
-account. It also runs a companion **SMTP** server that captures anything the app
-sends, so you can exercise compose/reply/drafts locally.
+Run the workspace tests with `cargo test --locked --workspace`. Set
+`JMAIL_DEV_PLAINTEXT=1` for the mock tests in a headless session.
 
-Start it from the repo root (plaintext, default IMAP port 1143):
+The standalone libcosmic Windows smoke app is available for testing the toolkit.
 
-```sh
-cargo run -p jmail-mock-imap
-```
-
-It prints both listeners, e.g. `Mock IMAP listening on 127.0.0.1:1143` and
-`Mock SMTP listening on 127.0.0.1:2525`. The SMTP port is **stable by default
-(2525)** so the account setting survives restarts — use it when adding the
-account (see below).
-
-### Server options
-
-```sh
-cargo run -p jmail-mock-imap -- [--port N] [--smtp-port N] [--tls] [--push-after N]
-```
-
-| Flag            | Meaning                                                                 |
-|-----------------|-------------------------------------------------------------------------|
-| `--port N`      | IMAP listen port `N` (default `1143`).                                  |
-| `--smtp-port N` | SMTP listen port `N` (default `2525`; `0` picks a free port).           |
-| `--tls`         | Enable implicit TLS / STARTTLS with a self-signed cert.                 |
-| `--push-after N`| After `N` seconds, inject a new Inbox message to exercise IDLE push.    |
-
-The demo mailbox has the folders **INBOX, Sent, Drafts, Archive, Trash, Spam,
-Projects**, with sample messages (including an HTML one) and reply messages.
-
-## GNOME Online Accounts
-
-Jmail does not run its own OAuth flow. It picks up the mail accounts already
-configured in **GNOME Online Accounts** (the `org.gnome.OnlineAccounts` session
-service, usually driven from *Settings → Online Accounts*):
-
-- On every launch — and whenever the window regains focus — the system accounts
-  are reconciled into the local cache. Newly discovered accounts are enabled and
-  synced automatically; a user's enable/disable choice is preserved.
-- OAuth2 accounts (e.g. Google) authenticate with SASL **XOAUTH2** using an
-  access token fetched from `goa-daemon`; password accounts (the GOA *IMAP/SMTP*
-  provider) read their password the same way. Jmail never stores those secrets.
-- Each GOA account has a switch in **Settings → Accounts** to disable it: its
-  folders and mail are hidden and syncing pauses, without touching the system
-  account (re-enabling restores them).
-
-Jmail never modifies GOA accounts. The first-run welcome dialog offers a button
-that opens the **system** Online Accounts settings when nothing is configured
-yet.
-
-> GOA is officially aimed at GNOME core applications; third-party access works
-> today but is not a guaranteed interface.
-
-## Recipient autocomplete
-
-The To/Cc/Bcc fields suggest addresses from two places:
-
-- **People you have sent mail to** — read from the cached Sent folders and
-  ranked by how often and how recently you used them.
-- **GNOME address books** — read (read-only) from Evolution Data Server over
-  D-Bus. Only cards with an email address appear; this can be switched off in
-  **Settings → Composing**.
-
-Suggestions update as you type. Use `↑`/`↓` and `Enter`/`Tab` to pick one, or
-`Escape` to dismiss. Opening a composer asks the sync engine to check the Sent
-folder for new headers (at most every two minutes), so mail sent from another
-device shows up without restarting Jmail. Contact data stays in memory and is
-never written to the mail cache or logs.
-
-In the Flatpak sandbox this needs the EDS `Sources5`, `AddressBook10` and
-`Subprocess.Backend.*` talk-name permissions, which are already part of the
-manifest.
-
-## Adding an account / logging in
-
-1. Launch the app.
-2. Open **Settings** (`Shift+,`) → **Accounts** → **Add**.
-3. With the mock server running, fill in:
-
-   | Field         | Value            |
-   |---------------|------------------|
-   | Name          | `Mock` (anything)|
-   | Email         | `you@example.com`|
-   | IMAP server   | `127.0.0.1`      |
-   | Port          | `1143`           |
-   | Security      | `None`           |
-   | Username      | `you@example.com`|
-   | Password      | `hunter2`        |
-   | SMTP server   | `127.0.0.1`      |
-   | SMTP port     | `2525` (the mock's default; change if you passed `--smtp-port`) |
-   | SMTP security | `None`           |
-
-4. Click **Add Account**. The dialog first checks that IMAP (and SMTP, if you
-   filled in an SMTP server) accepts the settings; only then is the account
-   saved. The engine syncs folders and the Joined Inbox fills. Select a message
-   to preview it; the body is fetched on demand.
-
-**Test** runs the same check without saving. **Save** refuses to persist an
-account whose servers reject the connection. If a server presents a certificate
-that cannot be verified, you are asked to confirm before it is accepted for that
-account (stored as *accept invalid certificates*, only for that account).
-
-Custom accounts added this way can be revised later with **Edit** on the
-account row (GOA accounts instead have an enable switch).
-
-> In the Flatpak sandbox `127.0.0.1` is the host loopback, so the mock server
-> running on your machine is reachable.
-
-To verify live push, start the server with `--push-after 15`; a new Inbox
-message ("Live push while you idled") arrives without any interaction.
-
-### Rebuilding the cache
-
-If mail looks stale — or after changing the mock demo data — open
-**Settings → Advanced → Force resync**. This deletes the cached mail for every
-account and re-fetches all folders from the server (`SyncCommand::Rebuild`).
-Message bodies are cached, so this is also how to pull an updated body for a
-message you have already opened.
+~~~powershell
+cargo build --locked --manifest-path tools/libcosmic-smoke/Cargo.toml --target x86_64-pc-windows-msvc
+~~~
 
 ## Keyboard shortcuts
 
-| Key                | Action                                  |
-|--------------------|-----------------------------------------|
-| `j` / `k`          | Next / previous message                 |
-| `o` / `Enter`      | Open conversation in a new window       |
-| `click`            | Preview in the reading pane             |
-| `c`                | Compose                                 |
-| `r` / `a` / `f`    | Reply / reply all / forward (inline, at the bottom of the conversation) |
-| `e`                | Archive                                 |
-| `#`                | Delete                                  |
-| `s`                | Star                                    |
-| `Shift+I` / `Shift+U` | Mark read / unread                   |
-| `/`                | Search                                  |
-| `g` then `i`/`t`/`d`/`a` | Jump to Inbox / Sent / Drafts / All |
-| `Shift+,`          | Settings                                |
-| `?`                | Keyboard shortcuts                      |
-
-## Development
-
-```sh
-cargo test -p jmail-core     # unit + integration tests (uses the mock server)
-cargo build -p jmail-ui
-```
-
-See [`TODO.md`](TODO.md) for the roadmap and current status.
+| Key | Action |
+| --- | --- |
+| `j` / `k` | Next / previous conversation |
+| `o` / `Enter` | Open a conversation in a new window |
+| `c` | Compose in Markdown |
+| `r` / `a` / `f` | Reply / reply all / forward |
+| `e` / `#` / `s` / `v` | Archive / trash / star / move |
+| `Shift+I` / `Shift+U` | Mark read / unread |
+| `/` | Search |
+| `g`, then `i` / `t` / `d` / `a` | Joined Inbox / Sent / Drafts / All Mail |
+| `Shift+,` / `?` | Settings / shortcut help |

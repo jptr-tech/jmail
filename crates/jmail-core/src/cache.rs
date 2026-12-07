@@ -4,14 +4,13 @@
 //! folders and messages into it and the UI reads from it, so the frontend never
 //! blocks on the network.
 //!
-//! Access is serialised through a `Mutex` around a single connection. Reads are
-//! indexed and writes are small, so this stays off the critical path; WAL mode
-//! keeps concurrent readers happy once the sync engine lands.
+//! Clones share a connection protected by a mutex. A separate reader can use
+//! WAL mode to query the cache concurrently with the sync engine.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -123,6 +122,20 @@ impl Db {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().map_err(storage)?;
         Self::from_connection(conn)
+    }
+
+    /// Open a read-only connection for independent queries against this cache.
+    /// Transient caches share the original connection.
+    pub fn reader(&self) -> Result<Self> {
+        let path = self.lock()?.path().map(str::to_owned);
+        let Some(path) = path.filter(|path| !path.is_empty()) else {
+            return Ok(self.clone());
+        };
+        let conn =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
     fn from_connection(conn: Connection) -> Result<Self> {
@@ -1098,7 +1111,7 @@ impl Db {
             let conn = self.lock()?;
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, message_id, in_reply_to, refs, subject
+                    "SELECT id, message_id, in_reply_to, refs
                      FROM messages WHERE account_id = ?1",
                 )
                 .map_err(storage)?;
@@ -1110,7 +1123,6 @@ impl Db {
                         message_id: row.get(1)?,
                         in_reply_to: row.get(2)?,
                         references: refs.split_whitespace().map(str::to_string).collect(),
-                        subject: row.get(4)?,
                     })
                 })
                 .map_err(storage)?
@@ -1123,17 +1135,18 @@ impl Db {
         }
 
         let assignment = crate::threading::assign_threads(&inputs);
-        let conn = self.lock()?;
-        let mut stmt = conn
-            .prepare("UPDATE messages SET thread_id = ?1 WHERE id = ?2 AND thread_id <> ?1")
-            .map_err(storage)?;
-        let mut changed = 0usize;
-        for input in &inputs {
-            let Some(thread) = assignment.get(&input.id) else {
-                continue;
-            };
-            changed += stmt.execute(params![thread, input.id]).map_err(storage)?;
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(storage)?;
+        let mut changed = 0;
+        {
+            let mut stmt = transaction
+                .prepare("UPDATE messages SET thread_id = ?1 WHERE id = ?2 AND thread_id <> ?1")
+                .map_err(storage)?;
+            for (id, thread) in &assignment {
+                changed += stmt.execute(params![thread, id]).map_err(storage)?;
+            }
         }
+        transaction.commit().map_err(storage)?;
         Ok(changed)
     }
 
@@ -2205,6 +2218,21 @@ mod tests {
             ))
             .unwrap();
 
+        // The legacy subject fallback assigned these separate alerts to the same
+        // conversation, including the copies outside the inbox.
+        for kind in [SpecialUse::Archive, SpecialUse::Trash] {
+            let mut alert = make(902, kind.label(), "", vec![], "Thread subject");
+            alert.folder_id = db
+                .folders(account)
+                .unwrap()
+                .into_iter()
+                .find(|folder| folder.special_use == kind)
+                .unwrap()
+                .id;
+            alert.thread_id = "root@t".into();
+            db.upsert_message(&alert).unwrap();
+        }
+
         let changed = db.rethread_account(account).unwrap();
         assert!(changed >= 2, "both new rows should be (re)assigned");
         assert_eq!(db.get_message(root).unwrap().unwrap().thread_id, "root@t");
@@ -2214,6 +2242,8 @@ mod tests {
         assert_eq!(thread.len(), 2);
         assert_eq!(thread[0].id, root);
         assert_eq!(thread[1].id, reply);
+        let locations = db.thread_locations(account, "root@t").unwrap();
+        assert_eq!(locations.len(), 2, "thread actions must exclude unrelated alerts");
     }
 
     #[test]

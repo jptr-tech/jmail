@@ -13,13 +13,17 @@
 //! logged.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use crate::cache::Db;
-use crate::error::{Error, Result};
+#[cfg(target_os = "linux")]
+use crate::error::Error;
+use crate::error::Result;
 use crate::message::Address;
 
 /// One recipient seen in the user's Sent mail.
@@ -261,9 +265,7 @@ pub fn accept_suggestion(text: &str, caret: usize, value: &str) -> (String, usiz
 /// fall back to the bare address in that case.
 pub fn insertable_address(address: &Address) -> String {
     let name = address.name.trim();
-    let name_has_separator = name
-        .chars()
-        .any(|ch| matches!(ch, ',' | ';' | '<' | '>'));
+    let name_has_separator = name.chars().any(|ch| matches!(ch, ',' | ';' | '<' | '>'));
     if name.is_empty() || name_has_separator {
         address.email.clone()
     } else {
@@ -273,10 +275,7 @@ pub fn insertable_address(address: &Address) -> String {
 
 /// Parse a batch of vCards (as returned by EDS) into addresses.
 pub fn parse_vcards(cards: &[String]) -> Vec<Address> {
-    cards
-        .iter()
-        .flat_map(|card| parse_vcard(card))
-        .collect()
+    cards.iter().flat_map(|card| parse_vcard(card)).collect()
 }
 
 /// Parse one vCard into one [`Address`] per `EMAIL` property.
@@ -335,10 +334,7 @@ pub fn parse_vcard(card: &str) -> Vec<Address> {
                     .trim_start_matches("mailto:")
                     .trim()
                     .to_string();
-                if is_email(&email)
-                    && !emails
-                        .iter()
-                        .any(|seen| seen.eq_ignore_ascii_case(&email))
+                if is_email(&email) && !emails.iter().any(|seen| seen.eq_ignore_ascii_case(&email))
                 {
                     emails.push(email);
                 }
@@ -492,209 +488,212 @@ fn is_email(value: &str) -> bool {
     };
     !local.is_empty()
         && !domain.is_empty()
-        && !value.chars().any(|ch| ch.is_whitespace() || ch == '<' || ch == '>')
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == '<' || ch == '>')
 }
 
 // ---- Evolution Data Server ------------------------------------------------
 
-const SOURCES_DEST: &str = "org.gnome.evolution.dataserver.Sources5";
-const SOURCES_PATH: &str = "/org/gnome/evolution/dataserver/SourceManager";
-const SOURCE_INTERFACE: &str = "org.gnome.evolution.dataserver.Source";
-const FACTORY_DEST: &str = "org.gnome.evolution.dataserver.AddressBook10";
-const FACTORY_PATH: &str = "/org/gnome/evolution/dataserver/AddressBookFactory";
-const FACTORY_INTERFACE: &str = "org.gnome.evolution.dataserver.AddressBookFactory";
-const BOOK_INTERFACE: &str = "org.gnome.evolution.dataserver.AddressBook";
-/// Match every contact that has any field; we filter for `EMAIL` while parsing.
-const ANY_FIELD_QUERY: &str = "(contains \"x-evolution-any-field\" \"\")";
+#[cfg(target_os = "linux")]
+mod eds {
+    use super::*;
 
-/// No single address book may hold up composing for longer than this.
-const BOOK_TIMEOUT: Duration = Duration::from_secs(6);
-/// Hard ceiling for the whole EDS read, so a hanging backend cannot stall the
-/// background refresh forever.
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(18);
-/// The source registry should answer immediately; never hang startup on it.
-const SOURCES_TIMEOUT: Duration = Duration::from_secs(6);
+    const SOURCES_DEST: &str = "org.gnome.evolution.dataserver.Sources5";
+    const SOURCES_PATH: &str = "/org/gnome/evolution/dataserver/SourceManager";
+    const SOURCE_INTERFACE: &str = "org.gnome.evolution.dataserver.Source";
+    const FACTORY_DEST: &str = "org.gnome.evolution.dataserver.AddressBook10";
+    const FACTORY_PATH: &str = "/org/gnome/evolution/dataserver/AddressBookFactory";
+    const FACTORY_INTERFACE: &str = "org.gnome.evolution.dataserver.AddressBookFactory";
+    const BOOK_INTERFACE: &str = "org.gnome.evolution.dataserver.AddressBook";
+    /// Match every contact that has any field; we filter for `EMAIL` while parsing.
+    const ANY_FIELD_QUERY: &str = "(contains \"x-evolution-any-field\" \"\")";
 
-type ManagedObjects = HashMap<
-    OwnedObjectPath,
-    HashMap<String, HashMap<String, OwnedValue>>,
->;
+    /// No single address book may hold up composing for longer than this.
+    const BOOK_TIMEOUT: Duration = Duration::from_secs(6);
+    /// Hard ceiling for the whole EDS read, so a hanging backend cannot stall the
+    /// background refresh forever.
+    const TOTAL_TIMEOUT: Duration = Duration::from_secs(18);
+    /// The source registry should answer immediately; never hang startup on it.
+    const SOURCES_TIMEOUT: Duration = Duration::from_secs(6);
 
-/// Read every enabled GNOME address book.
-///
-/// Each book runs in its own short-lived timeout. Books that are unavailable
-/// (not configured, authentication required, backend still starting) are
-/// skipped; the caller still gets the contacts from the books that answered.
-pub async fn gnome_contacts() -> Result<Vec<Address>> {
-    let connection = tokio::time::timeout(SOURCES_TIMEOUT, zbus::Connection::session())
-        .await
-        .map_err(|_| Error::Network("GNOME address book: session bus timed out".into()))?
-        .map_err(eds_error)?;
-    let uids = tokio::time::timeout(SOURCES_TIMEOUT, address_book_sources(&connection))
-        .await
-        .map_err(|_| Error::Network("GNOME address book: source manager timed out".into()))??;
-    let deadline = tokio::time::Instant::now() + TOTAL_TIMEOUT;
-    let mut contacts = Vec::new();
-    for uid in uids {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            tracing::debug!("contact refresh deadline reached; skipping remaining books");
-            break;
+    type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
+
+    /// Read every enabled GNOME address book.
+    ///
+    /// Each book runs in its own short-lived timeout. Books that are unavailable
+    /// (not configured, authentication required, backend still starting) are
+    /// skipped; the caller still gets the contacts from the books that answered.
+    pub async fn gnome_contacts() -> Result<Vec<Address>> {
+        let connection = tokio::time::timeout(SOURCES_TIMEOUT, zbus::Connection::session())
+            .await
+            .map_err(|_| Error::Network("GNOME address book: session bus timed out".into()))?
+            .map_err(eds_error)?;
+        let uids = tokio::time::timeout(SOURCES_TIMEOUT, address_book_sources(&connection))
+            .await
+            .map_err(|_| Error::Network("GNOME address book: source manager timed out".into()))??;
+        let deadline = tokio::time::Instant::now() + TOTAL_TIMEOUT;
+        let mut contacts = Vec::new();
+        for uid in uids {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                tracing::debug!("contact refresh deadline reached; skipping remaining books");
+                break;
+            }
+            match tokio::time::timeout(remaining.min(BOOK_TIMEOUT), read_book(&connection, &uid))
+                .await
+            {
+                Ok(Ok(mut addresses)) => contacts.append(&mut addresses),
+                Ok(Err(error)) => {
+                    tracing::debug!(book = %uid, %error, "skipping address book");
+                }
+                Err(_) => {
+                    tracing::debug!(book = %uid, "address book timed out");
+                }
+            }
         }
-        match tokio::time::timeout(
-            remaining.min(BOOK_TIMEOUT),
-            read_book(&connection, &uid),
+        Ok(contacts)
+    }
+
+    async fn address_book_sources(connection: &zbus::Connection) -> Result<Vec<String>> {
+        let manager = zbus::Proxy::new(
+            connection,
+            SOURCES_DEST,
+            SOURCES_PATH,
+            "org.freedesktop.DBus.ObjectManager",
         )
         .await
-        {
-            Ok(Ok(mut addresses)) => contacts.append(&mut addresses),
-            Ok(Err(error)) => {
-                tracing::debug!(book = %uid, %error, "skipping address book");
-            }
-            Err(_) => {
-                tracing::debug!(book = %uid, "address book timed out");
-            }
-        }
-    }
-    Ok(contacts)
-}
-
-async fn address_book_sources(connection: &zbus::Connection) -> Result<Vec<String>> {
-    let manager = zbus::Proxy::new(
-        connection,
-        SOURCES_DEST,
-        SOURCES_PATH,
-        "org.freedesktop.DBus.ObjectManager",
-    )
-    .await
-    .map_err(eds_error)?;
-    let objects: ManagedObjects = manager
-        .call("GetManagedObjects", &())
-        .await
         .map_err(eds_error)?;
-
-    let mut uids = Vec::new();
-    for (_path, interfaces) in objects {
-        let Some(properties) = interfaces.get(SOURCE_INTERFACE) else {
-            continue;
-        };
-        let Some(uid) = string_property(properties, "UID") else {
-            continue;
-        };
-        let Some(data) = string_property(properties, "Data") else {
-            continue;
-        };
-        if source_is_address_book(&data) {
-            uids.push(uid);
-        }
-    }
-    Ok(uids)
-}
-
-fn source_is_address_book(data: &str) -> bool {
-    let mut section = "";
-    let mut enabled = true;
-    let mut address_book = false;
-    for line in data.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = &line[1..line.len() - 1];
-            if section == "Address Book" {
-                address_book = true;
-            }
-            continue;
-        }
-        if section == "Data Source" {
-            if let Some(value) = line.strip_prefix("Enabled=") {
-                enabled = !matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "false" | "0" | "no"
-                );
-            }
-        }
-    }
-    address_book && enabled
-}
-
-fn string_property(properties: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
-    let value = properties.get(key)?;
-    if let Ok(text) = String::try_from(value.clone()) {
-        return Some(text);
-    }
-    Vec::<u8>::try_from(value.clone())
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-}
-
-async fn read_book(connection: &zbus::Connection, uid: &str) -> Result<Vec<Address>> {
-    let factory = zbus::Proxy::new(
-        connection,
-        FACTORY_DEST,
-        FACTORY_PATH,
-        FACTORY_INTERFACE,
-    )
-    .await
-    .map_err(eds_error)?;
-    let (path, bus): (String, String) = factory
-        .call("OpenAddressBook", &(uid,))
-        .await
-        .map_err(eds_error)?;
-    let book =
-        zbus::Proxy::new(connection, bus.as_str(), path.as_str(), BOOK_INTERFACE)
+        let objects: ManagedObjects = manager
+            .call("GetManagedObjects", &())
             .await
             .map_err(eds_error)?;
 
-    // The backend subprocess can take a moment to export the object after the
-    // factory returns. Retry only "not there yet" errors; a real failure (such
-    // as missing credentials) should be reported immediately.
-    let mut last_error = None;
-    for attempt in 0..10 {
-        let result: zbus::Result<Vec<String>> = book.call("Open", &()).await;
-        match result {
-            Ok(_) => {
-                last_error = None;
-                break;
-            }
-            Err(error) if attempt < 9 && retryable(&error) => {
-                last_error = Some(error);
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            Err(error) => {
-                last_error = Some(error);
-                break;
+        let mut uids = Vec::new();
+        for (_path, interfaces) in objects {
+            let Some(properties) = interfaces.get(SOURCE_INTERFACE) else {
+                continue;
+            };
+            let Some(uid) = string_property(properties, "UID") else {
+                continue;
+            };
+            let Some(data) = string_property(properties, "Data") else {
+                continue;
+            };
+            if source_is_address_book(&data) {
+                uids.push(uid);
             }
         }
-    }
-    if let Some(error) = last_error {
-        return Err(eds_error(error));
+        Ok(uids)
     }
 
-    let cards: Vec<String> = book
-        .call("GetContactList", &(ANY_FIELD_QUERY,))
-        .await
-        .map_err(eds_error)?;
-    let _: std::result::Result<(), _> = book.call("Close", &()).await;
-    Ok(parse_vcards(&cards))
-}
-
-fn retryable(error: &zbus::Error) -> bool {
-    match error {
-        zbus::Error::MethodError(name, _, _) => {
-            let name = name.as_str();
-            name.ends_with("UnknownObject")
-                || name.ends_with("UnknownMethod")
-                || name.ends_with("ServiceUnknown")
-                || name.ends_with("NameHasNoOwner")
+    pub(super) fn source_is_address_book(data: &str) -> bool {
+        let mut section = "";
+        let mut enabled = true;
+        let mut address_book = false;
+        for line in data.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                section = &line[1..line.len() - 1];
+                if section == "Address Book" {
+                    address_book = true;
+                }
+                continue;
+            }
+            if section == "Data Source" {
+                if let Some(value) = line.strip_prefix("Enabled=") {
+                    enabled = !matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "false" | "0" | "no"
+                    );
+                }
+            }
         }
-        _ => false,
+        address_book && enabled
+    }
+
+    fn string_property(properties: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+        let value = properties.get(key)?;
+        if let Ok(text) = String::try_from(value.clone()) {
+            return Some(text);
+        }
+        Vec::<u8>::try_from(value.clone())
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    }
+
+    async fn read_book(connection: &zbus::Connection, uid: &str) -> Result<Vec<Address>> {
+        let factory = zbus::Proxy::new(connection, FACTORY_DEST, FACTORY_PATH, FACTORY_INTERFACE)
+            .await
+            .map_err(eds_error)?;
+        let (path, bus): (String, String) = factory
+            .call("OpenAddressBook", &(uid,))
+            .await
+            .map_err(eds_error)?;
+        let book = zbus::Proxy::new(connection, bus.as_str(), path.as_str(), BOOK_INTERFACE)
+            .await
+            .map_err(eds_error)?;
+
+        // The backend subprocess can take a moment to export the object after the
+        // factory returns. Retry only "not there yet" errors; a real failure (such
+        // as missing credentials) should be reported immediately.
+        let mut last_error = None;
+        for attempt in 0..10 {
+            let result: zbus::Result<Vec<String>> = book.call("Open", &()).await;
+            match result {
+                Ok(_) => {
+                    last_error = None;
+                    break;
+                }
+                Err(error) if attempt < 9 && retryable(&error) => {
+                    last_error = Some(error);
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    break;
+                }
+            }
+        }
+        if let Some(error) = last_error {
+            return Err(eds_error(error));
+        }
+
+        let cards: Vec<String> = book
+            .call("GetContactList", &(ANY_FIELD_QUERY,))
+            .await
+            .map_err(eds_error)?;
+        let _: std::result::Result<(), _> = book.call("Close", &()).await;
+        Ok(parse_vcards(&cards))
+    }
+
+    fn retryable(error: &zbus::Error) -> bool {
+        match error {
+            zbus::Error::MethodError(name, _, _) => {
+                let name = name.as_str();
+                name.ends_with("UnknownObject")
+                    || name.ends_with("UnknownMethod")
+                    || name.ends_with("ServiceUnknown")
+                    || name.ends_with("NameHasNoOwner")
+            }
+            _ => false,
+        }
+    }
+
+    fn eds_error(error: zbus::Error) -> Error {
+        Error::Network(format!("GNOME address book: {error}"))
     }
 }
 
-fn eds_error(error: zbus::Error) -> Error {
-    Error::Network(format!("GNOME address book: {error}"))
+#[cfg(target_os = "linux")]
+pub use eds::gnome_contacts;
+
+#[cfg(not(target_os = "linux"))]
+pub async fn gnome_contacts() -> Result<Vec<Address>> {
+    Ok(Vec::new())
 }
 
 #[cfg(test)]
@@ -760,7 +759,10 @@ mod tests {
         };
         let found = index.suggest("al", &[], 10);
         let emails: Vec<&str> = found.iter().map(|a| a.email.as_str()).collect();
-        assert_eq!(emails, ["alice@example.com", "al@work.example", "abrown@example.org"]);
+        assert_eq!(
+            emails,
+            ["alice@example.com", "al@work.example", "abrown@example.org"]
+        );
         // The address book supplied the name, the history the usage.
         assert_eq!(found[0].name, "Alice Smith");
 
@@ -846,8 +848,10 @@ mod tests {
         assert!(parse_vcard(bad).is_empty());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn source_keyfile_must_be_an_enabled_address_book() {
+        use super::eds::source_is_address_book;
         let data = "[Data Source]\nEnabled=true\n[Address Book]\nBackendName=local";
         assert!(source_is_address_book(data));
         let disabled = "[Data Source]\nEnabled=false\n[Address Book]\nBackendName=local";

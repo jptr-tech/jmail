@@ -59,7 +59,12 @@ pub async fn list_mail_accounts() -> Result<Vec<GoaMailAccount>> {
             continue;
         }
         let object_path = path.as_str().to_string();
-        match account_from(&connection, &object_path, interfaces.contains_key(IFACE_OAUTH2)).await
+        match account_from(
+            &connection,
+            &object_path,
+            interfaces.contains_key(IFACE_OAUTH2),
+        )
+        .await
         {
             Ok(Some(account)) => accounts.push(GoaMailAccount {
                 object_path,
@@ -86,10 +91,8 @@ pub async fn credential(
             let proxy = zbus::Proxy::new(&connection, DEST, object_path, IFACE_OAUTH2)
                 .await
                 .map_err(goa_error)?;
-            let (token, expires_in): (String, i32) = proxy
-                .call("GetAccessToken", &())
-                .await
-                .map_err(goa_error)?;
+            let (token, expires_in): (String, i32) =
+                proxy.call("GetAccessToken", &()).await.map_err(goa_error)?;
             Ok(Credential::Bearer {
                 token,
                 expires_in: Some(expires_in as i64),
@@ -105,10 +108,7 @@ pub async fn credential(
             .await
             .map_err(goa_error)?;
             let id = purpose.goa_password_id();
-            let password: String = proxy
-                .call("GetPassword", &(id,))
-                .await
-                .map_err(goa_error)?;
+            let password: String = proxy.call("GetPassword", &(id,)).await.map_err(goa_error)?;
             Ok(Credential::Password(password))
         }
     }
@@ -176,10 +176,7 @@ async fn account_from(
         .await
         .map_err(goa_error)?;
 
-    let email: String = mail
-        .get_property("EmailAddress")
-        .await
-        .map_err(goa_error)?;
+    let email: String = mail.get_property("EmailAddress").await.map_err(goa_error)?;
     if email.trim().is_empty() {
         return Ok(None);
     }
@@ -292,6 +289,7 @@ fn color_for(provider: Provider) -> String {
     match provider {
         Provider::Google => "#3584e4".to_string(),
         Provider::Generic => "#e5a50a".to_string(),
+        Provider::Microsoft => "#107c10".to_string(),
     }
 }
 

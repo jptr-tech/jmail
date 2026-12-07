@@ -1,150 +1,939 @@
-mod actions;
-mod address_entry;
-mod compose;
-mod context;
-mod keys;
-mod markdown_editor;
-mod message_row;
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod branding;
+mod composer;
+mod mail_scroller;
+mod mail_ui;
+mod mailbox;
 mod prefs;
-mod settings;
-mod util;
-mod welcome;
-mod window;
+mod setup;
 
-use std::cell::RefCell;
-use std::time::Duration;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::future::Future;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use adw::prelude::*;
-use gtk::gdk;
-use gtk::glib;
+use cosmic::app::{Settings, Task};
+use cosmic::iced::{self, keyboard, window, Length, Size, Subscription};
+use cosmic::{executor, widget, Action, Application, ApplicationExt, Core, Element};
+use jmail_core::{
+    Account, AccountId, Address, Attachment, ContactIndex, Db, Event, Flags, Folder, FolderId,
+    Message as Mail, MessageBody, MessageId, OpPayload, OutgoingAttachment, QueuedMessage,
+    Security, SpecialUse, SyncCommand, SyncEngine, ThreadFilter, ThreadSummary,
+};
 
-use jmail_core::{Db, Event, SyncEngine};
+use composer::{ComposeMode, Composer};
+use mailbox::pick_attachments;
+use setup::Setup;
 
-/// Reverse-DNS application id, also used as the Flatpak id and icon name.
-pub const APP_ID: &str = "tech.jptr.jmail";
+const APP_ID: &str = "tech.jptr.jmail";
+const LIMIT: u32 = 500;
 
-fn main() -> glib::ExitCode {
+fn main() -> iced::Result {
+    #[cfg(windows)]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        // Prefer the native Windows backend. Vulkan can stall on older drivers.
+        std::env::set_var("WGPU_BACKEND", "dx12");
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("build tokio runtime");
-    let runtime_handle = runtime.handle().clone();
-
-    let db = open_db();
-    let (engine, mut events_rx) = SyncEngine::start(db.clone());
-
-    // Bridge sync events from the tokio runtime to the GLib main thread. GTK
-    // widgets are not `Send`, so we forward through a plain channel and drain
-    // it from a main-thread timeout.
-    let (event_tx, event_rx) = std::sync::mpsc::channel::<Event>();
-    runtime.spawn(async move {
-        while let Some(event) = events_rx.recv().await {
-            if event_tx.send(event).is_err() {
-                break;
-            }
-        }
-    });
-
-    let app = adw::Application::builder()
-        .application_id(APP_ID)
-        .build();
-
-    app.connect_startup(|app| {
-        load_css();
-        actions::install_app_actions(app);
-    });
-
-    // `connect_activate` is `Fn` and may run more than once; the event
-    // receiver can only be consumed once, hence the `RefCell<Option<..>>`.
-    let pending = RefCell::new(Some((db, engine, event_rx)));
-    app.connect_activate(move |app| {
-        let Some((db, engine, event_rx)) = pending.borrow_mut().take() else {
-            return;
-        };
-        let ui = window::Ui::new(app, db, engine, runtime_handle.clone());
-        let ui_for_events = ui.clone();
-        glib::timeout_add_local(Duration::from_millis(100), move || {
-            while let Ok(event) = event_rx.try_recv() {
-                ui_for_events.handle_event(event);
-            }
-            glib::ControlFlow::Continue
-        });
-        ui.present();
-        ui.bootstrap_accounts();
-
-        if std::env::var("JMAIL_AUTOPREVIEW").as_deref() == Ok("1") {
-            let a = ui.clone();
-            glib::timeout_add_local_once(Duration::from_secs(3), move || {
-                if a.selection.n_items() > 0 {
-                    a.selection.set_selected(0);
-                }
-            });
-            let b = ui.clone();
-            glib::timeout_add_local_once(Duration::from_secs(6), move || {
-                if b.selection.n_items() > 1 {
-                    b.selection.set_selected(1);
-                }
-            });
-        }
-    });
-
-    app.run()
+    let settings = Settings::default()
+        .size(Size::new(1200.0, 800.0))
+        .size_limits(
+            iced::advanced::layout::Limits::NONE
+                .min_width(640.0)
+                .min_height(440.0),
+        )
+        .transparent(false);
+    let result = cosmic::app::run::<Jmail>(settings, open_db());
+    #[cfg(windows)]
+    branding::release_window_icon();
+    result
 }
 
-/// Open the cache in the app data directory, falling back to memory.
-fn open_db() -> Db {
-    let dir = glib::user_data_dir().join("jmail");
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        tracing::warn!(%error, "could not create data directory");
+fn data_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("JMAIL_DATA_DIR").filter(|path| !path.is_empty()) {
+        return PathBuf::from(path);
     }
-    let path = dir.join("cache.db");
-    let db = match Db::open(&path) {
-        Ok(db) => db,
-        Err(error) => {
-            tracing::error!(%error, "failed to open cache; using an in-memory database");
-            Db::open_in_memory().expect("in-memory database")
-        }
-    };
+    dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("jmail")
+}
+
+fn open_db() -> Db {
+    let path = data_dir();
+    let db = std::fs::create_dir_all(&path)
+        .map_err(|error| error.to_string())
+        .and_then(|_| Db::open(path.join("cache.db")).map_err(|error| error.to_string()))
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "Could not open the mail cache");
+            Db::open_in_memory().expect("in-memory mail cache")
+        });
     if std::env::var("JMAIL_SEED").as_deref() == Ok("1") {
         if let Err(error) = db.seed_demo() {
-            tracing::error!(%error, "failed to seed demo data");
+            tracing::error!(%error, "Could not seed demo mail");
         }
     }
-    // Heal conversations for caches written before References threading existed.
-    // It only has to run once: the sync engine recomputes threading per account
-    // as it syncs, so later launches skip this pre-window work.
-    const THREADING_HEALED: &str = "threading.rebuilt_v1";
-    if db
-        .get_setting(THREADING_HEALED)
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        if let Err(error) = db.rethread_all() {
-            tracing::warn!(%error, "failed to rebuild conversations");
-        } else if let Err(error) = db.set_setting(THREADING_HEALED, "1") {
-            tracing::warn!(%error, "could not record threading heal");
-        }
+    const MIGRATION: &str = "threading.rebuilt_v2";
+    if db.get_setting(MIGRATION).ok().flatten().is_none() && db.rethread_all().is_ok() {
+        let _ = db.set_setting(MIGRATION, "1");
     }
     db
 }
 
-/// Load the application stylesheet once the display is available.
-fn load_css() {
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(include_str!("style.css"));
-    if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+#[derive(Debug, Clone)]
+enum Message {
+    Tick,
+    EngineEvents(Vec<Event>),
+    ListLoaded(u64, Result<Vec<ThreadSummary>, String>),
+    ListScrolled(usize),
+    Resize(window::Id, Size),
+    Key(keyboard::Event),
+    Return,
+    BackToList,
+    Settings,
+    Shortcuts,
+    About,
+    Refresh,
+    Rebuild,
+    ToggleFolders,
+    ToggleAccountFolders(AccountId),
+    Filter(ThreadFilter),
+    Search(String),
+    Select(MessageId),
+    ToggleBody(MessageId),
+    ToggleQuote(MessageId),
+    Detached,
+    WindowClosed(window::Id),
+    SetFlag(i64, bool),
+    Move(SpecialUse),
+    MoveFolder(FolderId),
+    MovePicker,
+    OpenLink(String),
+    Attachment(MessageId, u32, String, bool),
+    AttachmentPath(MessageId, u32, Option<PathBuf>, bool),
+    EditAccount(Option<AccountId>),
+    CloseSetup,
+    EnableAccount(AccountId, bool),
+    RemoveAccount(AccountId),
+    ConfirmRemove(AccountId),
+    SetupField(usize, String),
+    SetupSecurity(bool, Security),
+    SetupTrust(bool),
+    SetupProvider(jmail_core::Provider),
+    Discover(String),
+    ToggleSetupDetails,
+    ManualSetup,
+    Discovered(Result<Option<Account>, String>),
+    VerifySetup(bool),
+    SetupComplete(Result<Option<AccountId>, String>),
+    Compose(ComposeMode),
+    ComposeAccount(AccountId),
+    Recipient(usize, String),
+    AcceptRecipient(usize, Address),
+    Subject(String),
+    EditBody(iced::widget::text_editor::Action),
+    PickAttachments,
+    AttachmentPicked(Result<Vec<OutgoingAttachment>, String>),
+    RemoveAttachment(usize),
+    TogglePreview,
+    CloseCompose,
+    DiscardCompose,
+    Submit(bool),
+    Readable(bool),
+    UseContacts(bool),
+    Contacts(Vec<Address>),
+    WorkerError(String),
+    Ignore,
+    Notifications(bool),
+    GroupNotifications(bool),
+    PollInterval(u64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Mail,
+    Settings,
+    Shortcuts,
+    About,
+    Move,
+    Remove(AccountId),
+}
+
+struct DetachedThread {
+    selected: Mail,
+    messages: Vec<Mail>,
+}
+
+struct Jmail {
+    core: Core,
+    db: Db,
+    list_reader: Db,
+    engine: SyncEngine,
+    page: Page,
+    accounts: Vec<Account>,
+    folders: Vec<Folder>,
+    list: Vec<ThreadSummary>,
+    list_generation: u64,
+    list_dirty: bool,
+    list_loading: bool,
+    list_scroll_row: usize,
+    filter: ThreadFilter,
+    selected: Option<Mail>,
+    conversation: Vec<Mail>,
+    bodies: HashMap<MessageId, Vec<widget::markdown::Item>>,
+    attachments: HashMap<MessageId, Vec<Attachment>>,
+    collapsed: HashSet<MessageId>,
+    show_quotes: HashSet<MessageId>,
+    detached: HashMap<window::Id, DetachedThread>,
+    syncing: HashSet<AccountId>,
+    composer: Option<Composer>,
+    contacts: ContactIndex,
+    contact_refresh: Option<Instant>,
+    setup: Option<Setup>,
+    search: String,
+    status: String,
+    serial: u64,
+    narrow: bool,
+    window_height: f32,
+    show_folders: bool,
+    collapsed_accounts: BTreeSet<AccountId>,
+    focus_reading: bool,
+    pending_g: Option<Instant>,
+    readable: bool,
+    use_contacts: bool,
+    startup: Instant,
+    auto_preview: u8,
+}
+
+impl Application for Jmail {
+    type Flags = Db;
+    type Executor = executor::Default;
+    type Message = Message;
+    const APP_ID: &'static str = APP_ID;
+
+    fn core(&self) -> &Core {
+        &self.core
+    }
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn init(core: Core, db: Db) -> (Self, Task<Message>) {
+        let (engine, events) = SyncEngine::start(db.clone());
+        let readable = prefs::get_bool(&db, prefs::READABLE_COLORS, true);
+        let use_contacts = prefs::get_bool(&db, prefs::GNOME_ADDRESS_BOOK, true);
+        let collapsed_accounts = prefs::collapsed_accounts(&db);
+        let list_reader = db.reader().unwrap_or_else(|error| {
+            tracing::warn!(%error, "Could not open a separate mail cache reader");
+            db.clone()
+        });
+        let mut app = Self {
+            core,
+            db,
+            list_reader,
+            engine,
+            page: Page::Mail,
+            accounts: Vec::new(),
+            folders: Vec::new(),
+            list: Vec::new(),
+            list_generation: 0,
+            list_dirty: false,
+            list_loading: false,
+            list_scroll_row: 0,
+            filter: ThreadFilter::Unified,
+            selected: None,
+            conversation: Vec::new(),
+            bodies: HashMap::new(),
+            attachments: HashMap::new(),
+            collapsed: HashSet::new(),
+            show_quotes: HashSet::new(),
+            detached: HashMap::new(),
+            syncing: HashSet::new(),
+            composer: None,
+            contacts: ContactIndex::default(),
+            contact_refresh: None,
+            setup: None,
+            search: String::new(),
+            status: String::new(),
+            serial: 0,
+            narrow: false,
+            window_height: 800.0,
+            show_folders: true,
+            collapsed_accounts,
+            focus_reading: false,
+            pending_g: None,
+            readable,
+            use_contacts,
+            startup: Instant::now(),
+            auto_preview: if std::env::var("JMAIL_AUTOPREVIEW").as_deref() == Ok("1") {
+                0
+            } else {
+                2
+            },
+        };
+        let list = app.reload_accounts();
+        if app.accounts.is_empty() {
+            app.setup = Some(Setup::new(None));
+        }
+        let workers = Task::batch(
+            app.accounts
+                .iter()
+                .filter(|account| account.enabled)
+                .map(|account| app.start(account.id))
+                .collect::<Vec<_>>(),
         );
+        let title = app
+            .core
+            .main_window_id()
+            .map(|id| app.set_window_title("Jmail".into(), id))
+            .unwrap_or_else(Task::none);
+        let icon = app
+            .core
+            .main_window_id()
+            .map(branding::window_icon)
+            .unwrap_or_else(Task::none);
+        let events = iced::Task::run(
+            iced::futures::stream::unfold(events, |mut receiver| async {
+                let mut batch = vec![receiver.recv().await?];
+                // Sync often emits folder, message, and body updates in quick succession.
+                tokio::time::sleep(Duration::from_millis(32)).await;
+                while batch.len() < 128 {
+                    match receiver.try_recv() {
+                        Ok(event) => batch.push(event),
+                        Err(_) => break,
+                    }
+                }
+                Some((batch, receiver))
+            }),
+            |events| Action::App(Message::EngineEvents(events)),
+        );
+        (app, Task::batch([workers, title, icon, events, list]))
+    }
+
+    fn header_start(&self) -> Vec<Element<'_, Message>> {
+        if !self.accounts.iter().any(|account| account.enabled) {
+            return Vec::new();
+        }
+        let mut buttons = vec![mail_ui::icon_action(
+            "navbar-open-symbolic",
+            "Toggle folder sidebar",
+            Message::ToggleFolders,
+        )];
+        if self
+            .accounts
+            .iter()
+            .any(|account| account.enabled && !account.smtp_host.is_empty())
+        {
+            buttons.push(mail_ui::primary_action(
+                "mail-message-new-symbolic",
+                "Compose",
+                Message::Compose(ComposeMode::New),
+            ));
+        }
+        buttons
+    }
+
+    fn header_end(&self) -> Vec<Element<'_, Message>> {
+        let mut buttons = Vec::new();
+        if self.accounts.iter().any(|account| account.enabled) {
+            buttons.push(mail_ui::icon_action(
+                "view-refresh-symbolic",
+                "Refresh mail",
+                Message::Refresh,
+            ));
+        }
+        if self.setup.is_none() || !self.accounts.is_empty() {
+            buttons.push(mail_ui::icon_action(
+                "emblem-system-symbolic",
+                "Settings",
+                Message::Settings,
+            ));
+        }
+        buttons
+    }
+
+    fn header_center(&self) -> Vec<Element<'_, Message>> {
+        vec![widget::Row::new()
+            .align_y(iced::Alignment::Center)
+            .spacing(6)
+            .push(branding::logo(20))
+            .push(widget::text::heading("Jmail"))
+            .into()]
+    }
+
+    fn dialog(&self) -> Option<Element<'_, Message>> {
+        self.setup
+            .as_ref()
+            .map(|setup| setup.view(self.accounts.is_empty(), self.window_height))
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        Subscription::batch([
+            if self.auto_preview < 2 {
+                iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)
+            } else {
+                Subscription::none()
+            },
+            window::resize_events().map(|(id, size)| Message::Resize(id, size)),
+            window::close_events().map(Message::WindowClosed),
+            iced::event::listen_with(|event, status, _| match (event, status) {
+                (iced::Event::Keyboard(event), iced::event::Status::Ignored) => {
+                    Some(Message::Key(event))
+                }
+                _ => None,
+            }),
+        ])
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let content = match self.page {
+            Page::Mail if self.accounts.is_empty() => setup::empty_mailbox(self.setup.is_none()),
+            Page::Mail => self.mail_view(),
+            Page::Settings => self.settings_view(),
+            Page::Shortcuts => self.info("Keyboard shortcuts", "j / k     Next / previous conversation\nEnter / o     Open in a new window\nc     Compose\nr / a / f     Reply / reply all / forward\ne / # / s / v     Archive / trash / star / move\nShift+I / Shift+U     Read / unread\n/     Search\ng then i / t / d / a     Inbox / Sent / Drafts / All Mail\nShift+,     Settings"),
+            Page::About => self.info("Jmail", concat!("Mail for COSMIC\nVersion ", env!("CARGO_PKG_VERSION"), "\nGPL-3.0-or-later")),
+            Page::Move => self.move_view(),
+            Page::Remove(id) => widget::Column::new().spacing(12)
+                .push(widget::text::title2("Remove this account?"))
+                .push(widget::text("Jmail will remove the account and its local cache. Mail on the server will stay available."))
+                .push(widget::Row::new().spacing(8).push(button("Cancel", Message::Settings))
+                    .push(widget::button::destructive("Remove account").on_press(Message::RemoveAccount(id)))).into(),
+        };
+        let body = match self.page {
+            Page::Mail => content,
+            Page::Move => {
+                widget::scrollable(widget::container(content).padding(24).width(Length::Fill))
+                    .into()
+            }
+            _ => mail_ui::settings_page(content),
+        };
+        let mut layout = widget::Column::new().push(
+            widget::container(body)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        );
+        if !self.syncing.is_empty() || !self.status.is_empty() {
+            layout = layout.push(
+                widget::container(widget::text::caption(if self.status.is_empty() {
+                    "Syncing…"
+                } else {
+                    self.status.as_str()
+                }))
+                .padding([5, 16]),
+            );
+        }
+        layout.width(Length::Fill).height(Length::Fill).into()
+    }
+
+    fn view_window(&self, id: window::Id) -> Element<'_, Message> {
+        if let Some(thread) = self.detached.get(&id) {
+            widget::scrollable(
+                widget::container(self.reading(&thread.selected, &thread.messages, false))
+                    .padding(18),
+            )
+            .into()
+        } else {
+            self.view()
+        }
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Tick => return self.auto_preview(),
+            Message::EngineEvents(events) => return self.handle_events(events),
+            Message::ListLoaded(generation, result) => return self.list_loaded(generation, result),
+            Message::ListScrolled(row) => self.list_scroll_row = row,
+            Message::Resize(id, size) if Some(id) == self.core.main_window_id() => {
+                self.narrow = size.width < 900.0;
+                self.window_height = size.height;
+            }
+            Message::Resize(_, _) | Message::Ignore => {}
+            Message::Key(event) => return self.key(event),
+            Message::Return => {
+                if !self.setup.as_ref().is_some_and(|setup| setup.busy) {
+                    self.page = Page::Mail;
+                    self.setup = None;
+                }
+            }
+            Message::BackToList => self.focus_reading = false,
+            Message::Settings => {
+                if !self.setup.as_ref().is_some_and(|setup| setup.busy) {
+                    self.page = Page::Settings;
+                    self.setup = None;
+                }
+            }
+            Message::Shortcuts => self.page = Page::Shortcuts,
+            Message::About => self.page = Page::About,
+            Message::Refresh => {
+                self.engine.send_all(SyncCommand::Resync);
+                self.status = "Refreshing mail…".into();
+            }
+            Message::Rebuild => {
+                self.bodies.clear();
+                self.attachments.clear();
+                self.engine.send_all(SyncCommand::Rebuild);
+                self.status = "Rebuilding the local mail cache…".into();
+            }
+            Message::ToggleFolders => self.show_folders = !self.show_folders,
+            Message::ToggleAccountFolders(id) => {
+                if !self.collapsed_accounts.remove(&id) {
+                    self.collapsed_accounts.insert(id);
+                }
+                prefs::save_collapsed_accounts(&self.db, &self.collapsed_accounts);
+            }
+            Message::Filter(filter) => return self.set_filter(filter),
+            Message::Search(value) => {
+                self.search = value;
+                self.page = Page::Mail;
+                return self.reset_list();
+            }
+            Message::Select(id) => return self.select(id),
+            Message::ToggleBody(id) => {
+                if !self.collapsed.remove(&id) {
+                    self.collapsed.insert(id);
+                }
+            }
+            Message::ToggleQuote(id) => {
+                if !self.show_quotes.remove(&id) {
+                    self.show_quotes.insert(id);
+                }
+            }
+            Message::Detached => {
+                if let Some(mail) = self.selected.clone() {
+                    let (id, open) = window::open(window::Settings {
+                        size: Size::new(800.0, 700.0),
+                        ..Default::default()
+                    });
+                    self.detached.insert(
+                        id,
+                        DetachedThread {
+                            selected: mail,
+                            messages: self.conversation.clone(),
+                        },
+                    );
+                    return open
+                        .map(|_| Action::App(Message::Ignore))
+                        .chain(branding::window_icon(id));
+                }
+            }
+            Message::WindowClosed(id) => {
+                self.detached.remove(&id);
+            }
+            Message::SetFlag(bit, value) => return self.queue_change(None, Some((bit, value))),
+            Message::Move(special) => {
+                if let Some(mail) = &self.selected {
+                    let target = self.folders.iter().find(|folder| {
+                        folder.account_id == mail.account_id && folder.special_use == special
+                    });
+                    if let Some(target) = target {
+                        return self.queue_change(Some(target.id), None);
+                    } else if special == SpecialUse::Archive {
+                        return self.queue_change(None, None);
+                    } else {
+                        self.status = format!("No {} folder is configured.", special.label());
+                    }
+                }
+            }
+            Message::MoveFolder(id) => {
+                self.page = Page::Mail;
+                return self.queue_change(Some(id), None);
+            }
+            Message::MovePicker => {
+                if self.selected.is_some() {
+                    self.page = Page::Move;
+                }
+            }
+            Message::OpenLink(link) => {
+                if ["https://", "http://", "mailto:"]
+                    .iter()
+                    .any(|prefix| link.starts_with(prefix))
+                {
+                    if let Err(error) = open::that_detached(link) {
+                        self.status = error.to_string();
+                    }
+                }
+            }
+            Message::Attachment(id, part, name, open) => {
+                return self.choose_attachment(id, part, name, open)
+            }
+            Message::AttachmentPath(id, part, path, open) => {
+                if let (Some(path), Ok(Some(mail))) = (path, self.db.get_message(id)) {
+                    self.engine.send(
+                        mail.account_id,
+                        SyncCommand::FetchAttachment {
+                            message: id,
+                            part,
+                            destination: path,
+                            open,
+                        },
+                    );
+                }
+            }
+            Message::EditAccount(id) => {
+                if !self.setup.as_ref().is_some_and(|setup| setup.busy) {
+                    self.setup = Some(Setup::new(
+                        id.and_then(|id| self.db.account(id).ok().flatten()),
+                    ));
+                }
+            }
+            Message::CloseSetup => {
+                if !self.setup.as_ref().is_some_and(|setup| setup.busy) {
+                    self.setup = None;
+                }
+            }
+            Message::EnableAccount(id, enabled) => match self.db.set_account_enabled(id, enabled) {
+                Ok(()) => {
+                    let list = self.reload_accounts();
+                    if enabled {
+                        return Task::batch([list, self.start(id)]);
+                    }
+                    self.engine.stop_account(id);
+                    self.syncing.remove(&id);
+                    return list;
+                }
+                Err(error) => self.status = error.to_string(),
+            },
+            Message::ConfirmRemove(id) => self.page = Page::Remove(id),
+            Message::RemoveAccount(id) => {
+                self.engine.stop_account(id);
+                self.syncing.remove(&id);
+                let result = self.db.remove_account(id);
+                if result.is_ok() {
+                    let _ = jmail_core::secrets::delete_password(&self.db, id);
+                    let _ = jmail_core::secrets::delete_refresh_token(id);
+                    if self.collapsed_accounts.remove(&id) {
+                        prefs::save_collapsed_accounts(&self.db, &self.collapsed_accounts);
+                    }
+                }
+                self.status = result
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "Account removed.".into());
+                self.page = Page::Settings;
+                return self.reload_accounts();
+            }
+            Message::SetupField(index, value) => {
+                if let Some(setup) = &mut self.setup {
+                    setup.change(index, value);
+                }
+            }
+            Message::SetupSecurity(smtp, security) => {
+                if let Some(setup) = self.setup.as_mut().filter(|setup| !setup.busy) {
+                    if smtp {
+                        setup.account.smtp_security = security;
+                    } else {
+                        setup.account.imap_security = security;
+                    }
+                }
+            }
+            Message::SetupTrust(value) => {
+                if let Some(setup) = self.setup.as_mut().filter(|setup| !setup.busy) {
+                    setup.account.accept_invalid_certs = value;
+                }
+            }
+            Message::SetupProvider(provider) => {
+                if let Some(setup) = self.setup.as_mut().filter(|setup| !setup.busy) {
+                    setup.use_provider(provider);
+                }
+            }
+            Message::ManualSetup => {
+                if let Some(setup) = self.setup.as_mut().filter(|setup| !setup.busy) {
+                    setup.manual();
+                }
+            }
+            Message::ToggleSetupDetails => {
+                if let Some(setup) = self.setup.as_mut().filter(|setup| !setup.busy) {
+                    setup.show_servers = !setup.show_servers;
+                }
+            }
+            Message::Discover(email) => {
+                if let Some(setup) = self.setup.as_mut().filter(|setup| !setup.busy) {
+                    setup.change(0, email.trim().to_owned());
+                    setup.busy = true;
+                    setup.activity = "Finding your mail settings…";
+                    setup.error.clear();
+                    let email = setup.account.email.clone();
+                    return action(
+                        async move {
+                            jmail_core::discovery::discover(&email)
+                                .await
+                                .map_err(|error| error.to_string())
+                        },
+                        Message::Discovered,
+                    );
+                }
+            }
+            Message::Discovered(result) => {
+                if let Some(setup) = &mut self.setup {
+                    setup.busy = false;
+                    match result {
+                        Ok(Some(account)) => setup.apply_settings(account),
+                        Ok(None) => {
+                            setup.error = "Automatic setup couldn’t find settings for this address. Try again or enter the server details manually.".into();
+                            setup.lookup_failed = true;
+                        }
+                        Err(error) => setup.error = error,
+                    }
+                }
+            }
+            Message::VerifySetup(save) => {
+                if let Some(setup) = self.setup.as_mut().filter(|setup| !setup.busy) {
+                    match setup.validated() {
+                        Ok(account) => {
+                            setup.busy = true;
+                            setup.activity = if account.auth == jmail_core::AuthKind::OAuth2 {
+                                "Complete sign-in in your browser…"
+                            } else {
+                                "Checking your connection…"
+                            };
+                            setup.error.clear();
+                            let db = self.db.clone();
+                            let password = setup.password.clone();
+                            return action(
+                                async move {
+                                    setup::verify_and_save(db, account, password, save)
+                                        .await
+                                        .map_err(|error| error.to_string())
+                                },
+                                Message::SetupComplete,
+                            );
+                        }
+                        Err(error) => setup.error = error.to_string(),
+                    }
+                }
+            }
+            Message::SetupComplete(result) => {
+                if let Some(setup) = &mut self.setup {
+                    setup.busy = false;
+                    match result {
+                        Ok(Some(id)) => {
+                            self.setup = None;
+                            self.page = Page::Mail;
+                            self.engine.stop_account(id);
+                            let list = self.reload_accounts();
+                            self.status = "Account saved.".into();
+                            if self
+                                .accounts
+                                .iter()
+                                .any(|account| account.id == id && account.enabled)
+                            {
+                                return Task::batch([list, self.start(id)]);
+                            }
+                            return list;
+                        }
+                        Ok(None) => {
+                            setup.error = "IMAP and configured SMTP settings verified.".into()
+                        }
+                        Err(error) => setup.error = error,
+                    }
+                }
+            }
+            Message::Compose(mode) => {
+                if self.page == Page::Mail {
+                    return self.compose(mode);
+                }
+            }
+            Message::ComposeAccount(id) => {
+                if let (Some(composer), Some(account)) = (
+                    &mut self.composer,
+                    self.accounts.iter().find(|account| account.id == id),
+                ) {
+                    if composer.busy.is_none() && composer.draft.is_none() {
+                        composer.account = account.clone();
+                    }
+                }
+            }
+            Message::Recipient(index, value) => {
+                if let Some(composer) = self.editing() {
+                    composer.recipients[index] = value;
+                    composer.active_recipient = Some(index);
+                }
+            }
+            Message::AcceptRecipient(index, address) => {
+                if let Some(composer) = self.editing() {
+                    composer.accept(index, &address);
+                }
+            }
+            Message::Subject(value) => {
+                if let Some(composer) = self.editing() {
+                    composer.subject = value;
+                }
+            }
+            Message::EditBody(edit) => {
+                if let Some(composer) = self.editing() {
+                    composer.content.perform(edit);
+                }
+            }
+            Message::PickAttachments => {
+                return action(pick_attachments(), Message::AttachmentPicked)
+            }
+            Message::AttachmentPicked(result) => match result {
+                Ok(files) => {
+                    if let Some(composer) = self.editing() {
+                        composer.attachments.extend(files);
+                    }
+                }
+                Err(error) => self.status = error,
+            },
+            Message::RemoveAttachment(index) => {
+                if let Some(composer) = self.editing() {
+                    if index < composer.attachments.len() {
+                        composer.attachments.remove(index);
+                    }
+                }
+            }
+            Message::TogglePreview => {
+                if let Some(composer) = self.editing() {
+                    composer.toggle_preview();
+                }
+            }
+            Message::CloseCompose => {
+                if let Some(composer) = self.editing() {
+                    if matches!(composer.mode, ComposeMode::New | ComposeMode::Draft)
+                        && (!composer.content.text().trim().is_empty()
+                            || !composer.subject.trim().is_empty())
+                    {
+                        self.submit(true);
+                    } else {
+                        self.composer = None;
+                    }
+                }
+            }
+            Message::DiscardCompose => {
+                if self.editing().is_some() {
+                    self.composer = None;
+                }
+            }
+            Message::Submit(draft) => self.submit(draft),
+            Message::Readable(value) => {
+                self.readable = value;
+                prefs::set_bool(&self.db, prefs::READABLE_COLORS, value);
+            }
+            Message::UseContacts(value) => {
+                self.use_contacts = value;
+                prefs::set_bool(&self.db, prefs::GNOME_ADDRESS_BOOK, value);
+                if value {
+                    return refresh_contacts();
+                }
+                self.contacts.book.clear();
+            }
+            Message::Contacts(book) => {
+                if self.use_contacts {
+                    self.contacts.book = book;
+                }
+            }
+            Message::WorkerError(error) => self.status = error,
+            Message::Notifications(value) => {
+                prefs::set_bool(&self.db, prefs::NOTIFICATIONS_ENABLED, value)
+            }
+            Message::GroupNotifications(value) => {
+                prefs::set_bool(&self.db, prefs::NOTIFICATIONS_GROUP, value)
+            }
+            Message::PollInterval(value) => {
+                prefs::set_u64(&self.db, prefs::POLL_INTERVAL, value);
+                self.status = "The new polling interval applies when Jmail restarts.".into();
+            }
+        }
+        Task::none()
+    }
+}
+
+fn action<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+    then: impl Fn(T) -> Message + Send + 'static,
+) -> Task<Message> {
+    iced::Task::perform(work, move |result| Action::App(then(result)))
+}
+
+fn button<'a>(
+    label: impl Into<std::borrow::Cow<'a, str>>,
+    message: Message,
+) -> Element<'a, Message> {
+    widget::button::standard(label).on_press(message).into()
+}
+
+fn input<'a>(
+    label: &'a str,
+    value: &'a str,
+    change: impl Fn(String) -> Message + 'a,
+) -> widget::TextInput<'a, Message> {
+    widget::text_input(label, value).on_input(change)
+}
+
+fn markdown<'a>(
+    items: impl IntoIterator<Item = &'a widget::markdown::Item>,
+    readable: bool,
+) -> Element<'a, Message> {
+    let theme = if cosmic::theme::is_dark() {
+        iced::Theme::Dark
+    } else {
+        iced::Theme::Light
+    };
+    let settings =
+        widget::markdown::Settings::with_text_size(if readable { 16 } else { 14 }, &theme);
+    widget::markdown::view(items, settings).map(|url| Message::OpenLink(url.to_string()))
+}
+
+fn body_text(body: &MessageBody) -> String {
+    body.text
+        .clone()
+        .or_else(|| {
+            body.html
+                .as_deref()
+                .and_then(|html| html_markdown(html).ok())
+        })
+        .unwrap_or_default()
+}
+
+fn html_markdown(html: &str) -> std::io::Result<String> {
+    htmd::HtmlToMarkdown::builder()
+        .skip_tags(vec!["script", "style", "img", "noscript", "iframe"])
+        .build()
+        .convert(html)
+}
+
+fn refresh_contacts() -> Task<Message> {
+    action(
+        async { jmail_core::gnome_contacts().await.unwrap_or_default() },
+        Message::Contacts,
+    )
+}
+
+#[cfg(test)]
+mod onboarding_tests {
+    use super::*;
+    use iced::futures::StreamExt;
+
+    #[tokio::test]
+    #[ignore = "requires network access and JMAIL_TEST_PURELYMAIL_ADDRESS"]
+    async fn first_run_shows_discovered_servers_in_the_modal() {
+        let email = std::env::var("JMAIL_TEST_PURELYMAIL_ADDRESS").unwrap();
+        let (mut app, _) = Jmail::init(Core::default(), Db::open_in_memory().unwrap());
+        assert!(app.dialog().is_some());
+        assert!(app.header_start().is_empty());
+        assert!(app.header_end().is_empty());
+
+        // Enter submits the current input value, even if a change event was still queued.
+        let task = app.update(Message::Discover(email.clone()));
+        let mut results = iced::runtime::task::into_stream(task).unwrap();
+        let Some(iced::runtime::Action::Output(Action::App(result))) = results.next().await else {
+            panic!("Expected discovery to return a setup message");
+        };
+        let _ = app.update(result);
+        let setup = app.setup.as_ref().unwrap();
+        assert!(setup.details && !setup.busy && !setup.show_servers);
+        assert_eq!(setup.account.email, email);
+        assert_eq!(setup.account.imap_host, "imap.purelymail.com");
+        assert_eq!(setup.account.smtp_host, "smtp.purelymail.com");
+        assert!(app.dialog().is_some());
+
+        let _ = app.update(Message::CloseSetup);
+        assert!(app.dialog().is_none());
+        assert!(app.page == Page::Mail);
     }
 }

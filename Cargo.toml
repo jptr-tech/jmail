@@ -33,11 +33,14 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
-webkit6 = "0.6"
 webpki-roots = "1"
 zbus = "5"
 
 [profile.release]
-lto = true
-codegen-units = 1
+lto = "thin"
 strip = true
+
+# Avoid a long LLVM optimization pass in COSMIC's theme library on Windows.
+[profile.release.package.cosmic-theme]
+opt-level = 1
+codegen-units = 16

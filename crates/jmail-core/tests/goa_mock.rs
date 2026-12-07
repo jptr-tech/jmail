@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 //! End-to-end test of the GNOME Online Accounts client against a mock
 //! `org.gnome.OnlineAccounts` service.
 //!
@@ -116,12 +118,7 @@ async fn lists_reconciles_and_fetches_credentials() {
     let server = connection.object_server();
 
     server
-        .at(
-            OAUTH_PATH,
-            FakeAccount {
-                provider: "google",
-            },
-        )
+        .at(OAUTH_PATH, FakeAccount { provider: "google" })
         .await
         .unwrap();
     server
@@ -159,10 +156,7 @@ async fn lists_reconciles_and_fetches_credentials() {
         )
         .await
         .unwrap();
-    server
-        .at(PASSWORD_PATH, FakePassword)
-        .await
-        .unwrap();
+    server.at(PASSWORD_PATH, FakePassword).await.unwrap();
 
     // Register the object manager after its children.
     server
@@ -214,7 +208,5 @@ async fn lists_reconciles_and_fetches_credentials() {
     let rows = db.accounts().unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|account| account.enabled));
-    assert!(rows
-        .iter()
-        .all(|account| account.goa_object_path.is_some()));
+    assert!(rows.iter().all(|account| account.goa_object_path.is_some()));
 }

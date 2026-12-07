@@ -270,62 +270,8 @@ impl ImapSession {
         trust: &TlsTrust,
     ) -> Result<Self> {
         let credential = credential.into();
-        let tls_config = Arc::new(trust.config());
-        let server_name = ServerName::try_from(settings.host.clone())
-            .map_err(|error| Error::Network(format!("invalid server name {:?}: {error}", settings.host)))?;
-
-        tracing::debug!(
-            host = %settings.host,
-            port = settings.port,
-            security = ?settings.security,
-            "connecting to IMAP server"
-        );
-
-        let mut session = match settings.security {
-            Security::None => {
-                let tcp = TcpStream::connect((settings.host.as_str(), settings.port))
-                    .await
-                    .map_err(protocol)?;
-                let mut client = Client::new(StreamKind::Plain(tcp));
-                read_greeting(&mut client).await?;
-                authenticate(client, &settings.username, &credential).await?
-            }
-            Security::Tls => {
-                let tcp = TcpStream::connect((settings.host.as_str(), settings.port))
-                    .await
-                    .map_err(protocol)?;
-                let connector = tokio_rustls::TlsConnector::from(tls_config);
-                let tls = connector
-                    .connect(server_name, tcp)
-                    .await
-                    .map_err(protocol)?;
-                let mut client = Client::new(StreamKind::Tls(tls));
-                read_greeting(&mut client).await?;
-                authenticate(client, &settings.username, &credential).await?
-            }
-            Security::StartTls => {
-                let tcp = TcpStream::connect((settings.host.as_str(), settings.port))
-                    .await
-                    .map_err(protocol)?;
-                let mut client = Client::new(StreamKind::Plain(tcp));
-                // The greeting is consumed here, before the stream is upgraded.
-                client
-                    .run_command_and_check_ok("STARTTLS", None)
-                    .await
-                    .map_err(protocol)?;
-                let StreamKind::Plain(plain) = client.into_inner() else {
-                    return Err(Error::Protocol("unexpected TLS stream".into()));
-                };
-                let connector = tokio_rustls::TlsConnector::from(tls_config);
-                let tls = connector
-                    .connect(server_name, plain)
-                    .await
-                    .map_err(protocol)?;
-                let client = Client::new(StreamKind::Tls(tls));
-                authenticate(client, &settings.username, &credential).await?
-            }
-        };
-
+        let client = connect_client(&settings, trust).await?;
+        let mut session = authenticate(client, &settings.username, &credential).await?;
         let capabilities = session.capabilities().await.map_err(protocol)?;
         let supports_move = capabilities.has_str("MOVE");
         Ok(Self {
@@ -345,7 +291,11 @@ impl ImapSession {
 
     /// List folders and their special-use classification.
     pub async fn list_folders(&mut self) -> Result<Vec<ServerFolder>> {
-        let stream = self.session.list(Some(""), Some("*")).await.map_err(protocol)?;
+        let stream = self
+            .session
+            .list(Some(""), Some("*"))
+            .await
+            .map_err(protocol)?;
         let mut folders = Vec::new();
         tokio::pin!(stream);
         while let Some(name) = stream.next().await {
@@ -619,11 +569,7 @@ impl ImapSession {
     }
 
     /// Re-wrap a raw session (returned from an IDLE handle) with its config.
-    pub fn from_session(
-        session: Session,
-        settings: ImapSettings,
-        supports_move: bool,
-    ) -> Self {
+    pub fn from_session(session: Session, settings: ImapSettings, supports_move: bool) -> Self {
         Self {
             session,
             settings,
@@ -660,6 +606,73 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(45);
 /// without draining the greeting it reads it as the first SASL response and
 /// then waits forever for a tagged reply that never arrives. (This affects
 /// `AUTHENTICATE`; `LOGIN` tolerates the greeting.) See async-imap issue #84.
+pub(crate) async fn probe(settings: &ImapSettings, trust: &TlsTrust) -> Result<()> {
+    let mut client = connect_client(settings, trust).await?;
+    client
+        .run_command_and_check_ok("CAPABILITY", None)
+        .await
+        .map_err(protocol)
+}
+
+async fn connect_client(settings: &ImapSettings, trust: &TlsTrust) -> Result<Client<StreamKind>> {
+    let tls_config = Arc::new(trust.config());
+    let server_name = ServerName::try_from(settings.host.clone()).map_err(|error| {
+        Error::Network(format!("invalid server name {:?}: {error}", settings.host))
+    })?;
+
+    tracing::debug!(
+        host = %settings.host,
+        port = settings.port,
+        security = ?settings.security,
+        "connecting to IMAP server"
+    );
+
+    match settings.security {
+        Security::None => {
+            let tcp = TcpStream::connect((settings.host.as_str(), settings.port))
+                .await
+                .map_err(protocol)?;
+            let mut client = Client::new(StreamKind::Plain(tcp));
+            read_greeting(&mut client).await?;
+            Ok(client)
+        }
+        Security::Tls => {
+            let tcp = TcpStream::connect((settings.host.as_str(), settings.port))
+                .await
+                .map_err(protocol)?;
+            let connector = tokio_rustls::TlsConnector::from(tls_config);
+            let tls = connector
+                .connect(server_name, tcp)
+                .await
+                .map_err(protocol)?;
+            let mut client = Client::new(StreamKind::Tls(tls));
+            read_greeting(&mut client).await?;
+            Ok(client)
+        }
+        Security::StartTls => {
+            let tcp = TcpStream::connect((settings.host.as_str(), settings.port))
+                .await
+                .map_err(protocol)?;
+            let mut client = Client::new(StreamKind::Plain(tcp));
+            // The greeting is consumed here, before the stream is upgraded.
+            client
+                .run_command_and_check_ok("STARTTLS", None)
+                .await
+                .map_err(protocol)?;
+            let StreamKind::Plain(plain) = client.into_inner() else {
+                return Err(Error::Protocol("unexpected TLS stream".into()));
+            };
+            let connector = tokio_rustls::TlsConnector::from(tls_config);
+            let tls = connector
+                .connect(server_name, plain)
+                .await
+                .map_err(protocol)?;
+            let client = Client::new(StreamKind::Tls(tls));
+            Ok(client)
+        }
+    }
+}
+
 async fn read_greeting(client: &mut Client<StreamKind>) -> Result<()> {
     match tokio::time::timeout(GREETING_TIMEOUT, client.read_response()).await {
         Ok(Ok(Some(_greeting))) => {
@@ -1078,7 +1091,10 @@ mod tests {
 
     #[test]
     fn leaves_plain_headers_untouched() {
-        assert_eq!(decode_header(b"Just a plain subject"), "Just a plain subject");
+        assert_eq!(
+            decode_header(b"Just a plain subject"),
+            "Just a plain subject"
+        );
         // Exact spacing survives when there is nothing to decode.
         assert_eq!(decode_header(b"  spaced   out  "), "  spaced   out  ");
         assert_eq!(decode_header(b""), "");
@@ -1092,7 +1108,10 @@ mod tests {
             "Kellerman, Joshua"
         );
         assert_eq!(
-            clean_display_name("Kevin Eisenfrats, Founder of Contraline", "k@contraline.com"),
+            clean_display_name(
+                "Kevin Eisenfrats, Founder of Contraline",
+                "k@contraline.com"
+            ),
             "Kevin Eisenfrats, Founder of Contraline"
         );
         // addy.io buries the original address in the name.
