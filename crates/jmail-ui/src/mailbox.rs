@@ -207,11 +207,13 @@ impl Jmail {
         if flag.is_none() && folder == Some(mail.folder_id) {
             return Task::none();
         }
-        let trashing = flag.is_none()
-            && self
-                .folders
-                .iter()
-                .any(|target| Some(target.id) == folder && target.special_use == SpecialUse::Trash);
+        let advance = flag.is_none()
+            && folder.is_none_or(|id| {
+                self.folders.iter().any(|target| {
+                    target.id == id
+                        && matches!(target.special_use, SpecialUse::Archive | SpecialUse::Trash)
+                })
+            });
         let account = mail.account_id;
         let locations = self
             .db
@@ -247,8 +249,8 @@ impl Jmail {
                 if self.engine.is_running(account) {
                     self.engine.send(account, SyncCommand::FlushOutbox);
                 }
-                if trashing {
-                    return self.advance_after_trash();
+                if advance {
+                    return self.advance_after_move(folder.is_some());
                 }
                 if flag.is_none() {
                     self.clear_selection();
@@ -262,7 +264,7 @@ impl Jmail {
         }
     }
 
-    fn advance_after_trash(&mut self) -> Task<Message> {
+    fn advance_after_move(&mut self, moved_to_folder: bool) -> Task<Message> {
         let next = self.selected.as_ref().and_then(|mail| {
             let index = self.list.iter().position(|row| {
                 row.message.account_id == mail.account_id && row.message.thread_id == mail.thread_id
@@ -272,7 +274,8 @@ impl Jmail {
                 .get(index + 1)
                 .or_else(|| index.checked_sub(1).and_then(|index| self.list.get(index)))
                 .map(|row| row.message.id);
-            if self.search.trim().is_empty()
+            if moved_to_folder
+                && self.search.trim().is_empty()
                 && (self.filter == ThreadFilter::Unified
                     || self.filter == ThreadFilter::Folder(mail.folder_id))
             {
@@ -678,7 +681,7 @@ impl Jmail {
             Key::Character("a") => Message::Compose(ComposeMode::ReplyAll),
             Key::Character("f") => Message::Compose(ComposeMode::Forward),
             Key::Character("o") => Message::Detached,
-            Key::Character("e") => Message::Move(SpecialUse::Archive),
+            Key::Character("e") if !repeat => Message::Move(SpecialUse::Archive),
             Key::Character("v") => Message::MovePicker,
             Key::Character("I") => Message::SetFlag(Flags::SEEN, true),
             Key::Character("U") => Message::SetFlag(Flags::SEEN, false),
@@ -706,6 +709,47 @@ impl Jmail {
 mod tests {
     use super::*;
     use iced::futures::StreamExt;
+
+    #[tokio::test]
+    async fn archive_shortcut_and_toolbar_advance_in_list_order() {
+        let db = Db::open_in_memory().unwrap();
+        db.seed_demo().unwrap();
+        let (mut app, _startup) = Jmail::init(Core::default(), db.clone());
+        app.list = db.threads(ThreadFilter::Unified, LIMIT).unwrap();
+        let [_, first, second, next, ..] = app.list.as_slice() else {
+            panic!("Expected at least four demo conversations");
+        };
+        let (first, second, next) = (first.message.id, second.message.id, next.message.id);
+        let _ = app.update(Message::Select(first));
+
+        let shortcut = |repeat| {
+            Message::Key(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Character("e".into()),
+                modified_key: keyboard::Key::Character("e".into()),
+                physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyE),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::empty(),
+                text: None,
+                repeat,
+            })
+        };
+        let _ = app.update(shortcut(false));
+        assert_eq!(app.selected.as_ref().unwrap().id, second);
+        let _ = app.update(shortcut(true));
+        assert_eq!(app.selected.as_ref().unwrap().id, second);
+
+        let _ = app.update(Message::Move(SpecialUse::Archive));
+        assert_eq!(app.selected.as_ref().unwrap().id, next);
+        assert_eq!(app.conversation.last().unwrap().id, next);
+        for id in [first, second] {
+            let folder = db.get_message(id).unwrap().unwrap().folder_id;
+            assert_eq!(
+                db.folder(folder).unwrap().unwrap().special_use,
+                SpecialUse::Archive
+            );
+            assert!(app.list.iter().all(|row| row.message.id != id));
+        }
+    }
 
     #[tokio::test]
     async fn trash_shortcut_and_toolbar_follow_inbox_order() {

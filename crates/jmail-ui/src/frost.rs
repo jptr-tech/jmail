@@ -19,6 +19,7 @@ use crate::Message;
 
 const GLASS_FRAME_SUBCLASS: usize = 0;
 const GLASS_FRAME_CAPTION: windows_sys::core::PCWSTR = windows_sys::w!("Jmail.GlassFrame.Caption");
+const SHELL_NORMAL_WINDOW: windows_sys::core::PCWSTR = windows_sys::w!("NonRudeHWND");
 
 impl crate::Jmail {
     pub(super) fn frosted_header(&self) -> cosmic::Element<'_, Message> {
@@ -144,6 +145,11 @@ fn install_glass_frame(hwnd: HWND) -> bool {
                 return false;
             }
         }
+        // A maximized borderless window can be mistaken for fullscreen by the
+        // shell. Mark it as a normal window before removing the native caption.
+        if SetPropW(hwnd, SHELL_NORMAL_WINDOW, 1 as *mut _) == 0 {
+            return false;
+        }
     }
     set_native_caption(hwnd, 0)
 }
@@ -153,6 +159,7 @@ fn restore_native_frame(hwnd: HWND) {
         if RemoveWindowSubclass(hwnd, Some(glass_frame), GLASS_FRAME_SUBCLASS) == 0 {
             return;
         }
+        RemovePropW(hwnd, SHELL_NORMAL_WINDOW);
         RemovePropW(hwnd, GLASS_FRAME_CAPTION) as usize
     };
     if caption != 0 {
@@ -205,6 +212,7 @@ unsafe extern "system" fn glass_frame(
             }
         }
         WM_NCDESTROY => unsafe {
+            RemovePropW(hwnd, SHELL_NORMAL_WINDOW);
             RemovePropW(hwnd, GLASS_FRAME_CAPTION);
             RemoveWindowSubclass(hwnd, Some(glass_frame), subclass);
         },
