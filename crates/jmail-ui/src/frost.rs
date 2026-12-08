@@ -69,18 +69,33 @@ pub fn set(id: window::Id, enabled: bool) -> Task<Message> {
     .map(move |applied| Action::App(Message::FrostApplied(id, enabled, applied)))
 }
 
-fn apply(hwnd: HWND, enabled: bool, dark: i32) -> bool {
-    let attribute = |name, value: i32| {
-        // The event loop owns this handle for the duration of the callback.
-        unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                name,
-                (&raw const value).cast(),
-                size_of::<i32>() as u32,
-            ) >= 0
+pub(super) fn set_dark(id: window::Id, dark: bool) -> Task<Message> {
+    window::run_with_handle(id, move |window| {
+        if let RawWindowHandle::Win32(window) = window.as_raw() {
+            set_attribute(
+                window.hwnd.get() as HWND,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                i32::from(dark),
+            );
         }
-    };
+    })
+    .discard()
+}
+
+fn set_attribute(hwnd: HWND, name: u32, value: i32) -> bool {
+    // The event loop owns this handle for the duration of the callback.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            name,
+            (&raw const value).cast(),
+            size_of::<i32>() as u32,
+        ) >= 0
+    }
+}
+
+fn apply(hwnd: HWND, enabled: bool, dark: i32) -> bool {
+    set_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, dark);
     let extend = |margin| {
         let margins = MARGINS {
             cxLeftWidth: margin,
@@ -92,18 +107,25 @@ fn apply(hwnd: HWND, enabled: bool, dark: i32) -> bool {
     };
 
     if enabled && iced_wgpu::window::compositor::supports_window_alpha() {
-        attribute(DWMWA_USE_IMMERSIVE_DARK_MODE as u32, dark);
         if install_glass_frame(hwnd)
-            && attribute(DWMWA_NCRENDERING_POLICY as u32, DWMNCRP_DISABLED)
+            && set_attribute(hwnd, DWMWA_NCRENDERING_POLICY as u32, DWMNCRP_DISABLED)
             && extend(-1)
-            && attribute(DWMWA_SYSTEMBACKDROP_TYPE as u32, DWMSBT_TRANSIENTWINDOW)
+            && set_attribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                DWMSBT_TRANSIENTWINDOW,
+            )
         {
             return true;
         }
     }
-    attribute(DWMWA_SYSTEMBACKDROP_TYPE as u32, DWMSBT_NONE);
+    set_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32, DWMSBT_NONE);
     extend(0);
-    attribute(DWMWA_NCRENDERING_POLICY as u32, DWMNCRP_USEWINDOWSTYLE);
+    set_attribute(
+        hwnd,
+        DWMWA_NCRENDERING_POLICY as u32,
+        DWMNCRP_USEWINDOWSTYLE,
+    );
     restore_native_frame(hwnd);
     false
 }

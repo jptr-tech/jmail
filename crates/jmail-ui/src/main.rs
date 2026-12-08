@@ -3,6 +3,8 @@
 mod branding;
 mod composer;
 #[cfg(windows)]
+mod desktop_theme;
+#[cfg(windows)]
 mod frost;
 mod mail_scroller;
 mod mail_ui;
@@ -51,6 +53,11 @@ fn main() -> iced::Result {
                 .min_height(440.0),
         )
         .transparent(cfg!(any(windows, target_os = "linux")));
+    #[cfg(windows)]
+    let settings = match desktop_theme::current() {
+        Some(theme) => settings.theme(theme.cosmic()),
+        None => settings,
+    };
     let result = cosmic::app::run::<Jmail>(settings, open_db());
     #[cfg(windows)]
     branding::release_window_icon();
@@ -96,6 +103,8 @@ enum Message {
     Resize(window::Id, Size),
     #[cfg(windows)]
     WindowOpened(window::Id),
+    #[cfg(windows)]
+    DesktopThemeChanged(desktop_theme::DesktopTheme),
     Key(keyboard::Event),
     Return,
     BackToList,
@@ -419,6 +428,8 @@ impl Application for Jmail {
             window::resize_events().map(|(id, size)| Message::Resize(id, size)),
             #[cfg(windows)]
             window::open_events().map(Message::WindowOpened),
+            #[cfg(windows)]
+            desktop_theme::changes().map(Message::DesktopThemeChanged),
             window::close_events().map(Message::WindowClosed),
             iced::event::listen_with(|event, status, _| match (event, status) {
                 (iced::Event::Keyboard(event), iced::event::Status::Ignored) => {
@@ -520,6 +531,24 @@ impl Application for Jmail {
                 if Some(id) == self.core.main_window_id() {
                     return self.configure_window(id);
                 }
+            }
+            #[cfg(windows)]
+            Message::DesktopThemeChanged(desktop) => {
+                let theme = desktop.cosmic();
+                if theme.theme_type == cosmic::theme::active_type() {
+                    return Task::none();
+                }
+                let update = cosmic::command::set_theme(theme);
+                if desktop.dark == cosmic::theme::is_dark() {
+                    return update;
+                }
+                return Task::batch(std::iter::once(update).chain(
+                    self.core
+                        .main_window_id()
+                        .into_iter()
+                        .chain(self.detached.keys().copied())
+                        .map(|id| frost::set_dark(id, desktop.dark)),
+                ));
             }
             Message::Key(event) => return self.key(event),
             Message::Return => {

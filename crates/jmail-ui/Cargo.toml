@@ -24,10 +24,11 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["wayland", "x11"] }
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["wayland", "x11", "xdg-portal"] }
 
 [target.'cfg(windows)'.dependencies]
 iced_wgpu = { path = "../iced-wgpu", default-features = false }
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["wgpu"] }
 resvg = { version = "0.45", default-features = false }
+windows = { version = "0.62", features = ["Foundation", "UI_ViewManagement"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
