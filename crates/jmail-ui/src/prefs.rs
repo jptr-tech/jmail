@@ -13,6 +13,8 @@ pub const NOTIFICATIONS_GROUP: &str = "notifications.group_by_account";
 pub const READABLE_COLORS: &str = "reading.force_readable_colors";
 pub const GNOME_ADDRESS_BOOK: &str = "compose.gnome_address_book";
 pub const POLL_INTERVAL: &str = "sync.poll_interval";
+#[cfg(windows)]
+pub const FROST_WINDOWS: &str = "appearance.frost_windows";
 const COLLAPSED_ACCOUNTS: &str = "sidebar.collapsed_accounts";
 
 pub fn collapsed_accounts(db: &Db) -> BTreeSet<AccountId> {

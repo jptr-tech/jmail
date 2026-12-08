@@ -2,6 +2,8 @@
 
 mod branding;
 mod composer;
+#[cfg(windows)]
+mod frost;
 mod mail_scroller;
 mod mail_ui;
 mod mailbox;
@@ -48,7 +50,7 @@ fn main() -> iced::Result {
                 .min_width(640.0)
                 .min_height(440.0),
         )
-        .transparent(false);
+        .transparent(cfg!(any(windows, target_os = "linux")));
     let result = cosmic::app::run::<Jmail>(settings, open_db());
     #[cfg(windows)]
     branding::release_window_icon();
@@ -92,6 +94,8 @@ enum Message {
     ListLoaded(u64, Result<Vec<ThreadSummary>, String>),
     ListScrolled(usize),
     Resize(window::Id, Size),
+    #[cfg(windows)]
+    WindowOpened(window::Id),
     Key(keyboard::Event),
     Return,
     BackToList,
@@ -102,6 +106,12 @@ enum Message {
     Rebuild,
     ToggleFolders,
     ToggleAccountFolders(AccountId),
+    #[cfg(windows)]
+    FrostWindows(bool),
+    #[cfg(windows)]
+    FrostApplied(window::Id, bool, bool),
+    #[cfg(windows)]
+    WindowAction(cosmic::app::Action),
     Filter(ThreadFilter),
     Search(String),
     Select(MessageId),
@@ -202,12 +212,36 @@ struct Jmail {
     window_height: f32,
     show_folders: bool,
     collapsed_accounts: BTreeSet<AccountId>,
+    #[cfg(windows)]
+    frost_windows: bool,
+    #[cfg(windows)]
+    frosted: HashSet<window::Id>,
     focus_reading: bool,
     pending_g: Option<Instant>,
     readable: bool,
     use_contacts: bool,
     startup: Instant,
     auto_preview: u8,
+}
+
+impl Jmail {
+    fn main_is_frosted(&self) -> bool {
+        #[cfg(windows)]
+        return self
+            .core
+            .main_window_id()
+            .is_some_and(|id| self.frosted.contains(&id));
+        #[cfg(not(windows))]
+        false
+    }
+
+    fn configure_window(&self, id: window::Id) -> Task<Message> {
+        let icon = branding::window_icon(id);
+        #[cfg(windows)]
+        return Task::batch([icon, frost::set(id, self.frost_windows)]);
+        #[cfg(not(windows))]
+        icon
+    }
 }
 
 impl Application for Jmail {
@@ -223,11 +257,15 @@ impl Application for Jmail {
         &mut self.core
     }
 
-    fn init(core: Core, db: Db) -> (Self, Task<Message>) {
+    fn init(mut core: Core, db: Db) -> (Self, Task<Message>) {
+        // The mail view provides its own folder sidebar.
+        core.nav_bar_set_toggled(false);
         let (engine, events) = SyncEngine::start(db.clone());
         let readable = prefs::get_bool(&db, prefs::READABLE_COLORS, true);
         let use_contacts = prefs::get_bool(&db, prefs::GNOME_ADDRESS_BOOK, true);
         let collapsed_accounts = prefs::collapsed_accounts(&db);
+        #[cfg(windows)]
+        let frost_windows = prefs::get_bool(&db, prefs::FROST_WINDOWS, true);
         let list_reader = db.reader().unwrap_or_else(|error| {
             tracing::warn!(%error, "Could not open a separate mail cache reader");
             db.clone()
@@ -265,6 +303,10 @@ impl Application for Jmail {
             window_height: 800.0,
             show_folders: true,
             collapsed_accounts,
+            #[cfg(windows)]
+            frost_windows,
+            #[cfg(windows)]
+            frosted: HashSet::new(),
             focus_reading: false,
             pending_g: None,
             readable,
@@ -292,11 +334,6 @@ impl Application for Jmail {
             .main_window_id()
             .map(|id| app.set_window_title("Jmail".into(), id))
             .unwrap_or_else(Task::none);
-        let icon = app
-            .core
-            .main_window_id()
-            .map(branding::window_icon)
-            .unwrap_or_else(Task::none);
         let events = iced::Task::run(
             iced::futures::stream::unfold(events, |mut receiver| async {
                 let mut batch = vec![receiver.recv().await?];
@@ -312,7 +349,7 @@ impl Application for Jmail {
             }),
             |events| Action::App(Message::EngineEvents(events)),
         );
-        (app, Task::batch([workers, title, icon, events, list]))
+        (app, Task::batch([workers, title, events, list]))
     }
 
     fn header_start(&self) -> Vec<Element<'_, Message>> {
@@ -380,6 +417,8 @@ impl Application for Jmail {
                 Subscription::none()
             },
             window::resize_events().map(|(id, size)| Message::Resize(id, size)),
+            #[cfg(windows)]
+            window::open_events().map(Message::WindowOpened),
             window::close_events().map(Message::WindowClosed),
             iced::event::listen_with(|event, status, _| match (event, status) {
                 (iced::Event::Keyboard(event), iced::event::Status::Ignored) => {
@@ -410,9 +449,12 @@ impl Application for Jmail {
                 widget::scrollable(widget::container(content).padding(24).width(Length::Fill))
                     .into()
             }
-            _ => mail_ui::settings_page(content),
+            _ => mail_ui::settings_page(content, self.main_is_frosted()),
         };
-        let mut layout = widget::Column::new().push(
+        let layout = widget::Column::new();
+        #[cfg(windows)]
+        let layout = layout.push_maybe(self.main_is_frosted().then(|| self.frosted_header()));
+        let mut layout = layout.push(
             widget::container(body)
                 .width(Length::Fill)
                 .height(Length::Fill),
@@ -427,16 +469,36 @@ impl Application for Jmail {
                 .padding([5, 16]),
             );
         }
-        layout.width(Length::Fill).height(Length::Fill).into()
+        let content = layout.width(Length::Fill).height(Length::Fill).into();
+        #[cfg(windows)]
+        if self.main_is_frosted() {
+            return mail_ui::glass_window(content);
+        }
+        content
+    }
+
+    #[cfg(windows)]
+    fn style(&self) -> Option<iced::theme::Style> {
+        self.main_is_frosted().then(|| {
+            let theme = cosmic::theme::active();
+            iced::theme::Style {
+                background_color: iced::Color::TRANSPARENT,
+                icon_color: theme.cosmic().on_bg_color().into(),
+                text_color: theme.cosmic().on_bg_color().into(),
+            }
+        })
     }
 
     fn view_window(&self, id: window::Id) -> Element<'_, Message> {
         if let Some(thread) = self.detached.get(&id) {
-            widget::scrollable(
+            let reader = widget::scrollable(
                 widget::container(self.reading(&thread.selected, &thread.messages, false))
                     .padding(18),
-            )
-            .into()
+            );
+            #[cfg(windows)]
+            return mail_ui::detached_page(reader.into(), self.frosted.contains(&id));
+            #[cfg(not(windows))]
+            reader.into()
         } else {
             self.view()
         }
@@ -453,6 +515,12 @@ impl Application for Jmail {
                 self.window_height = size.height;
             }
             Message::Resize(_, _) | Message::Ignore => {}
+            #[cfg(windows)]
+            Message::WindowOpened(id) => {
+                if Some(id) == self.core.main_window_id() {
+                    return self.configure_window(id);
+                }
+            }
             Message::Key(event) => return self.key(event),
             Message::Return => {
                 if !self.setup.as_ref().is_some_and(|setup| setup.busy) {
@@ -480,6 +548,34 @@ impl Application for Jmail {
                 self.status = "Rebuilding the local mail cache…".into();
             }
             Message::ToggleFolders => self.show_folders = !self.show_folders,
+            #[cfg(windows)]
+            Message::FrostWindows(enabled) => {
+                self.frost_windows = enabled;
+                prefs::set_bool(&self.db, prefs::FROST_WINDOWS, enabled);
+                return Task::batch(
+                    self.core
+                        .main_window_id()
+                        .into_iter()
+                        .chain(self.detached.keys().copied())
+                        .map(|id| frost::set(id, enabled)),
+                );
+            }
+            #[cfg(windows)]
+            Message::FrostApplied(id, requested, applied) => {
+                if requested == self.frost_windows {
+                    if applied {
+                        self.frosted.insert(id);
+                    } else {
+                        self.frosted.remove(&id);
+                    }
+                    if Some(id) == self.core.main_window_id() {
+                        self.core.window.show_headerbar = !applied;
+                        self.core.window.content_container = !applied;
+                    }
+                }
+            }
+            #[cfg(windows)]
+            Message::WindowAction(action) => return Task::done(Action::Cosmic(action)),
             Message::ToggleAccountFolders(id) => {
                 if !self.collapsed_accounts.remove(&id) {
                     self.collapsed_accounts.insert(id);
@@ -507,6 +603,7 @@ impl Application for Jmail {
                 if let Some(mail) = self.selected.clone() {
                     let (id, open) = window::open(window::Settings {
                         size: Size::new(800.0, 700.0),
+                        transparent: cfg!(windows),
                         ..Default::default()
                     });
                     self.detached.insert(
@@ -518,11 +615,13 @@ impl Application for Jmail {
                     );
                     return open
                         .map(|_| Action::App(Message::Ignore))
-                        .chain(branding::window_icon(id));
+                        .chain(self.configure_window(id));
                 }
             }
             Message::WindowClosed(id) => {
                 self.detached.remove(&id);
+                #[cfg(windows)]
+                self.frosted.remove(&id);
             }
             Message::SetFlag(bit, value) => return self.queue_change(None, Some((bit, value))),
             Message::Move(special) => {

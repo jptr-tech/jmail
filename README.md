@@ -120,12 +120,6 @@ folders for testing.
 Run the workspace tests with `cargo test --locked --workspace`. Set
 `JMAIL_DEV_PLAINTEXT=1` for the mock tests in a headless session.
 
-The standalone libcosmic Windows smoke app is available for testing the toolkit.
-
-~~~powershell
-cargo build --locked --manifest-path tools/libcosmic-smoke/Cargo.toml --target x86_64-pc-windows-msvc
-~~~
-
 ## Keyboard shortcuts
 
 | Key | Action |

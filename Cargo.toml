@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
 members = ["crates/jmail-core", "crates/jmail-ui", "crates/jmail-mock-imap"]
+exclude = ["crates/iced-wgpu"]
+
+[patch."https://github.com/pop-os/libcosmic.git"]
+iced_wgpu = { path = "crates/iced-wgpu" }
 
 [workspace.package]
 version = "0.1.0"

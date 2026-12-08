@@ -155,6 +155,7 @@ impl Jmail {
         panel(
             widget::scrollable(folders.padding([16, 0])).height(Length::Fill),
             Surface::Sidebar,
+            self.main_is_frosted(),
         )
         .width(width)
         .into()
@@ -238,6 +239,7 @@ impl Jmail {
                 .push(row_separator(Surface::MessageList))
                 .push(rows),
             Surface::MessageList,
+            self.main_is_frosted(),
         )
         .width(width)
         .into()
@@ -346,7 +348,7 @@ impl Jmail {
                 .push(quiet(widget::text::body("Select a conversation")));
             pane = pane.push(widget::container(empty).center(Length::Fill).padding(20));
         }
-        panel(pane, Surface::Reader).into()
+        panel(pane, Surface::Reader, self.main_is_frosted()).into()
     }
 
     pub(super) fn reading<'a>(
@@ -700,7 +702,7 @@ fn account_heading(
     )
 }
 
-pub(super) fn settings_page(content: Element<'_, Message>) -> Element<'_, Message> {
+pub(super) fn settings_page(content: Element<'_, Message>, frosted: bool) -> Element<'_, Message> {
     let page = widget::container(content)
         .max_width(720)
         .width(Length::Fill);
@@ -712,13 +714,42 @@ pub(super) fn settings_page(content: Element<'_, Message>) -> Element<'_, Messag
         )
         .height(Length::Fill),
         Surface::Reader,
+        frosted,
     )
     .into()
+}
+
+#[cfg(windows)]
+pub(super) fn glass_window(content: Element<'_, Message>) -> Element<'_, Message> {
+    widget::container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .class(theme::Container::custom(|theme| widget::container::Style {
+            background: Some(
+                Color {
+                    a: 0.26,
+                    ..surface_color(theme, Surface::Reader)
+                }
+                .into(),
+            ),
+            ..Default::default()
+        }))
+        .into()
+}
+
+#[cfg(windows)]
+pub(super) fn detached_page(content: Element<'_, Message>, frosted: bool) -> Element<'_, Message> {
+    if frosted {
+        glass_window(content)
+    } else {
+        panel(content, Surface::Reader, false).into()
+    }
 }
 
 fn panel<'a>(
     content: impl Into<Element<'a, Message>>,
     surface: Surface,
+    frosted: bool,
 ) -> widget::Container<'a, Message, Theme, cosmic::Renderer> {
     widget::container(content)
         .width(Length::Fill)
@@ -726,10 +757,28 @@ fn panel<'a>(
         .clip(true)
         .class(theme::Container::custom(move |theme| {
             widget::container::Style {
-                background: Some(surface_color(theme, surface).into()),
+                background: Some(panel_color(theme, surface, frosted).into()),
                 ..Default::default()
             }
         }))
+}
+
+fn panel_color(theme: &Theme, surface: Surface, frosted: bool) -> Color {
+    let alpha = if frosted {
+        match surface {
+            Surface::Sidebar => 0.22,
+            Surface::MessageList => 0.14,
+            Surface::Reader => 0.08,
+        }
+    } else if theme.transparent {
+        theme.cosmic().background(true).base.alpha
+    } else {
+        1.0
+    };
+    Color {
+        a: alpha,
+        ..surface_color(theme, surface)
+    }
 }
 
 fn clipped<'a>(text: widget::Text<'a, Theme, cosmic::Renderer>) -> Element<'a, Message> {

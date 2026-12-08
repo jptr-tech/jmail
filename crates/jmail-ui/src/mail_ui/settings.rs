@@ -1,8 +1,8 @@
 use std::fmt;
 
-use cosmic::iced::{widget::pick_list, Alignment, Length};
+use cosmic::iced::{widget::pick_list, Alignment, Background, Length};
 use cosmic::widget::{self, settings};
-use cosmic::Element;
+use cosmic::{theme, Element, Theme};
 use jmail_core::Account;
 
 use super::{icon_action, labeled_action, mail_icon, primary_action};
@@ -26,6 +26,7 @@ const INTERVALS: [Interval; 4] = [
 
 impl Jmail {
     pub(crate) fn settings_view(&self) -> Element<'_, Message> {
+        let frosted = self.main_is_frosted();
         let accounts_header = widget::Row::new()
             .align_y(Alignment::Center)
             .spacing(12)
@@ -35,27 +36,27 @@ impl Jmail {
                 "Add account",
                 Message::EditAccount(None),
             ));
-        let mut accounts = settings::section()
+        let mut accounts = preference_section(frosted)
             .header(accounts_header)
             .extend(self.accounts.iter().map(account_row));
         if self.accounts.is_empty() {
             accounts = accounts.add(widget::text::body("No accounts added"));
         }
 
-        let reading = settings::section().title("Reading").add(
+        let reading = preference_section(frosted).title("Reading").add(
             settings::item::builder("Larger message text")
                 .description("Increase the text size in the message reader.")
                 .toggler(self.readable, Message::Readable),
         );
         let composing = cfg!(target_os = "linux").then(|| {
-            settings::section().title("Composing").add(
+            preference_section(frosted).title("Composing").add(
                 settings::item::builder("Suggest GNOME address book contacts")
                     .toggler(self.use_contacts, Message::UseContacts),
             )
         });
 
         let notifications = prefs::get_bool(&self.db, prefs::NOTIFICATIONS_ENABLED, false);
-        let notifications_section = settings::section()
+        let notifications_section = preference_section(frosted)
             .title("Notifications")
             .add(
                 settings::item::builder("Notify me about new inbox mail")
@@ -76,7 +77,7 @@ impl Jmail {
         )
         .placeholder(format!("{current} seconds"))
         .width(132);
-        let sync = settings::section()
+        let sync = preference_section(frosted)
             .title("Sync")
             .add(
                 settings::item::builder("Mail polling interval")
@@ -92,15 +93,24 @@ impl Jmail {
                         Message::Rebuild,
                     )),
             );
-        let help = settings::section()
+        let help = preference_section(frosted)
             .title("Help")
             .add(settings_link("Keyboard shortcuts", Message::Shortcuts))
             .add(settings_link("About Jmail", Message::About));
 
-        widget::Column::new()
+        let content = widget::Column::new()
             .width(Length::Fill)
             .spacing(22)
-            .push(page_heading("Settings", "Back to mail", Message::Return))
+            .push(page_heading("Settings", "Back to mail", Message::Return));
+        #[cfg(windows)]
+        let content = content.push(
+            preference_section(frosted).title("Appearance").add(
+                settings::item::builder("Glassy windows")
+                    .description("Use a see-through, blurred background when Windows supports it.")
+                    .toggler(self.frost_windows, Message::FrostWindows),
+            ),
+        );
+        content
             .push(accounts)
             .push(reading)
             .push_maybe(composing)
@@ -114,9 +124,26 @@ impl Jmail {
         widget::Column::new()
             .spacing(22)
             .push(page_heading(title, "Back to settings", Message::Settings))
-            .push(settings::section().add(widget::text::body(value)))
+            .push(preference_section(self.main_is_frosted()).add(widget::text::body(value)))
             .into()
     }
+}
+
+fn preference_section<'a>(frosted: bool) -> settings::Section<'a, Message> {
+    if !frosted {
+        return settings::section();
+    }
+    let style = theme::Container::custom(|theme| {
+        let mut style = <Theme as cosmic::iced::widget::container::Catalog>::style(
+            theme,
+            &theme::Container::List,
+        );
+        if let Some(Background::Color(color)) = &mut style.background {
+            color.a = 0.29;
+        }
+        style
+    });
+    settings::section::with_column(widget::list_column().style(style))
 }
 
 fn account_row(account: &Account) -> impl widget::list_column::IntoListItem<'_, Message> {
