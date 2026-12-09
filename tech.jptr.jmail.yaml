@@ -16,6 +16,8 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
+  # libcosmic reads the host's theme mode, colors, and glass settings here.
+  - --filesystem=xdg-config/cosmic:ro
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.gnome.OnlineAccounts
   - --talk-name=org.gnome.evolution.dataserver.Sources5
