@@ -431,7 +431,9 @@ pub async fn verify_and_save(
     let (credential, secret) = match account.auth {
         AuthKind::Password => {
             let value = if password.is_empty() && account.id.0 != 0 {
-                jmail_core::secrets::load_password(&db, account.id)?.unwrap_or_default()
+                jmail_core::secrets::load_password(&db, account.id)
+                    .await?
+                    .unwrap_or_default()
             } else {
                 password
             };
@@ -453,8 +455,8 @@ pub async fn verify_and_save(
         account.id
     };
     let stored = match account.auth {
-        AuthKind::Password => jmail_core::secrets::store_password(&db, id, &secret),
-        AuthKind::OAuth2 => jmail_core::secrets::store_refresh_token(id, &secret),
+        AuthKind::Password => jmail_core::secrets::store_password(&db, id, &secret).await,
+        AuthKind::OAuth2 => jmail_core::secrets::store_refresh_token(id, &secret).await,
     };
     if let Err(error) = stored {
         if is_new {

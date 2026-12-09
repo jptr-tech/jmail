@@ -731,19 +731,26 @@ impl Application for Jmail {
                 self.engine.stop_account(id);
                 self.syncing.remove(&id);
                 let result = self.db.remove_account(id);
+                let mut cleanup = Task::none();
                 if result.is_ok() {
-                    let _ = jmail_core::secrets::delete_password(&self.db, id);
-                    let _ = jmail_core::secrets::delete_refresh_token(id);
                     if self.collapsed_accounts.remove(&id) {
                         prefs::save_collapsed_accounts(&self.db, &self.collapsed_accounts);
                     }
+                    let db = self.db.clone();
+                    cleanup = action(
+                        async move {
+                            let _ = jmail_core::secrets::delete_password(&db, id).await;
+                            let _ = jmail_core::secrets::delete_refresh_token(id).await;
+                        },
+                        |_| Message::Ignore,
+                    );
                 }
                 self.status = result
                     .err()
                     .map(|error| error.to_string())
                     .unwrap_or_else(|| "Account removed.".into());
                 self.page = Page::Settings;
-                return self.reload_accounts();
+                return Task::batch([self.reload_accounts(), cleanup]);
             }
             Message::SetupField(index, value) => {
                 if let Some(setup) = &mut self.setup {

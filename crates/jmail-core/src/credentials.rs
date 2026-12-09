@@ -74,7 +74,8 @@ pub async fn for_account(db: &Db, account: &Account, _purpose: Purpose) -> Resul
     }
     match account.auth {
         AuthKind::Password => {
-            let password = secrets::load_password(db, account.id)?
+            let password = secrets::load_password(db, account.id)
+                .await?
                 .ok_or(Error::Authentication(account.id.0))?;
             Ok(Credential::Password(password))
         }

@@ -242,7 +242,8 @@ pub async fn refresh(account: &Account) -> Result<Credential> {
     static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _lock = REFRESH.lock().await;
     let profile = Profile::new(account)?;
-    let refresh = crate::secrets::load_refresh_token(account.id)?
+    let refresh = crate::secrets::load_refresh_token(account.id)
+        .await?
         .ok_or(Error::Authentication(account.id.0))?;
     let token = profile
         .exchange(vec![
@@ -252,7 +253,7 @@ pub async fn refresh(account: &Account) -> Result<Credential> {
         .await?;
     if let Some(rotated) = &token.refresh_token {
         if rotated != &refresh {
-            crate::secrets::store_refresh_token(account.id, rotated)?;
+            crate::secrets::store_refresh_token(account.id, rotated).await?;
         }
     }
     Ok(token.credential())

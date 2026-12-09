@@ -251,7 +251,9 @@ async fn background_prefetch_warms_inbox_bodies() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -311,7 +313,9 @@ async fn background_prefetch_picks_up_new_inbox_mail() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -387,7 +391,9 @@ async fn engine_syncs_into_cache_and_applies_moves() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -484,7 +490,9 @@ async fn engine_moves_thread_to_named_folder() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -562,7 +570,9 @@ async fn engine_refreshes_flags_changed_on_server() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -649,7 +659,9 @@ async fn engine_reconciles_messages_deleted_on_server() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -734,7 +746,9 @@ async fn engine_flushes_optimistic_move_from_outbox() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -832,7 +846,9 @@ async fn engine_rolls_back_and_reports_a_failed_outbox_op() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -940,7 +956,9 @@ async fn engine_applies_thread_wide_flags() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -1056,7 +1074,9 @@ async fn engine_extracts_attachment_metadata() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -1139,7 +1159,9 @@ async fn engine_saves_attachment_to_disk() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -1216,7 +1238,9 @@ async fn engine_receives_idle_push() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -1295,7 +1319,9 @@ async fn rebuild_clears_and_refetches_from_server() {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
 
     let (engine, mut events) = SyncEngine::start(db.clone());
     engine.start_account(account).await.unwrap();
@@ -1435,7 +1461,9 @@ async fn account_with_smtp(server: &MockServer) -> (Db, jmail_core::AccountId) {
             account
         })
         .unwrap();
-    jmail_core::secrets::store_password(&db, account, "hunter2").unwrap();
+    jmail_core::secrets::store_password(&db, account, "hunter2")
+        .await
+        .unwrap();
     (db, account)
 }
 
