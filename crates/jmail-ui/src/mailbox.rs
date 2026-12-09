@@ -185,7 +185,7 @@ impl Jmail {
         for mail in messages {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.bodies.entry(mail.id) {
                 if let Some(body) = self.db.message_body(mail.id).ok().flatten() {
-                    entry.insert(body_markdown(&body));
+                    entry.insert(body.plain_text());
                 }
             }
             if mail.has_attachments && !self.attachments.contains_key(&mail.id) {
@@ -326,7 +326,7 @@ impl Jmail {
                             .any(|thread| thread.messages.iter().any(|mail| mail.id == message))
                     {
                         if let Some(body) = self.db.message_body(message).ok().flatten() {
-                            self.bodies.insert(message, body_markdown(&body));
+                            self.bodies.insert(message, body.plain_text());
                         }
                         if let Ok(attachments) = self.db.attachments(message) {
                             self.attachments.insert(message, attachments);
@@ -872,18 +872,6 @@ pub(super) async fn pick_attachments() -> Result<Vec<OutgoingAttachment>, String
         });
     }
     Ok(files)
-}
-
-pub(super) fn body_markdown(body: &MessageBody) -> Vec<widget::markdown::Item> {
-    if let Some(html) = &body.html {
-        if let Ok(converted) = super::html_markdown(html) {
-            if !converted.trim().is_empty() {
-                return widget::markdown::parse(&converted).collect();
-            }
-        }
-    }
-    let text = body.text.as_deref().unwrap_or_default();
-    widget::markdown::parse(text).collect()
 }
 
 fn notification(account: AccountId, mail: Mail, group: bool) -> Task<Message> {

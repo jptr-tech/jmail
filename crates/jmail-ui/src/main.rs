@@ -232,7 +232,7 @@ struct Jmail {
     filter: ThreadFilter,
     selected: Option<Mail>,
     conversation: Vec<Mail>,
-    bodies: HashMap<MessageId, Vec<widget::markdown::Item>>,
+    bodies: HashMap<MessageId, String>,
     attachments: HashMap<MessageId, Vec<Attachment>>,
     collapsed: HashSet<MessageId>,
     show_quotes: HashSet<MessageId>,

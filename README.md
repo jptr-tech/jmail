@@ -50,6 +50,8 @@ folders for testing.
 | --- | --- |
 | `JMAIL_DATA_DIR` | Overrides the data directory for a local run. Windows defaults to `%APPDATA%\jmail` and Linux to `$XDG_DATA_HOME/jmail` or `~/.local/share/jmail`. |
 | `JMAIL_DEV_PLAINTEXT=1` | Stores mock passwords in the local database for development and tests without an OS credential store. OAuth tokens still use the credential store. |
+| `JMAIL_GOOGLE_CLIENT_ID` / `JMAIL_GOOGLE_CLIENT_SECRET` | OAuth client used for Google sign-in. Overrides the JSON file below. |
+| `JMAIL_GOOGLE_OAUTH_JSON` | Path to a Google desktop OAuth client JSON. Defaults to `$XDG_CONFIG_HOME/jmail/google-oauth.json` (or `~/.config/jmail/google-oauth.json`). |
 | `JMAIL_SEED=1` | Seeds demo accounts and messages. |
 | `RUST_LOG=debug` | Enables verbose logging. |
 

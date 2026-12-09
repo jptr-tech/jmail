@@ -142,6 +142,23 @@ pub struct MessageBody {
     pub html: Option<String>,
 }
 
+impl MessageBody {
+    /// Best-effort plain text, used where the body must be selectable/copyable.
+    pub fn plain_text(&self) -> String {
+        if let Some(text) = self
+            .text
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            text.to_owned()
+        } else if let Some(html) = &self.html {
+            crate::sync::html_to_text(html)
+        } else {
+            self.text.clone().unwrap_or_default()
+        }
+    }
+}
+
 /// Metadata for one MIME attachment (contents are not cached in M3).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Attachment {

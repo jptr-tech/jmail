@@ -5,13 +5,13 @@ use cosmic::iced::widget::{rule, tooltip::Position};
 use cosmic::iced::{self, Alignment, Color, Length};
 use cosmic::{theme, widget, Element, Theme};
 use jmail_core::{
-    Account, Flags, Folder, Message as Mail, SpecialUse, ThreadFilter, ThreadSummary,
+    Account, Flags, Folder, Message as Mail, MessageId, SpecialUse, ThreadFilter, ThreadSummary,
 };
 
 use crate::composer::ComposeMode;
 use crate::mail_scroller::{MessageScroller, MESSAGE_ROW_HEIGHT, OVERSCAN_ROWS};
 use crate::mailbox::{is_previewable, subject};
-use crate::{input, markdown, Jmail, Message};
+use crate::{input, Jmail, Message};
 
 #[derive(Clone, Copy)]
 enum Surface {
@@ -360,7 +360,9 @@ impl Jmail {
         let mut details = widget::Column::new()
             .spacing(14)
             .width(Length::Fill)
-            .push(widget::text::title2(subject(selected).to_owned()));
+            .push(widget::selectable_text::title2(
+                subject(selected).to_owned(),
+            ));
 
         for mail in messages {
             let collapsed = self.collapsed.contains(&mail.id);
@@ -370,31 +372,21 @@ impl Jmail {
             if collapsed {
                 continue;
             }
-            if let Some(items) = self.bodies.get(&mail.id) {
+            if let Some(text) = self.bodies.get(&mail.id) {
                 let show_quotes = self.show_quotes.contains(&mail.id);
-                let has_quotes = items
-                    .iter()
-                    .any(|item| matches!(item, widget::markdown::Item::Quote(_)));
-                details = details.push(markdown(
-                    items.iter().filter(|item| {
-                        show_quotes || !matches!(item, widget::markdown::Item::Quote(_))
-                    }),
-                    self.readable,
-                ));
+                let has_quotes = text.lines().any(|line| line.trim_start().starts_with('>'));
+                let body = if has_quotes && !show_quotes {
+                    std::borrow::Cow::Owned(strip_quote_lines(text))
+                } else {
+                    std::borrow::Cow::Borrowed(text.as_str())
+                };
+                details = details.push(
+                    widget::selectable_text::body(body)
+                        .size(if self.readable { 16.0 } else { 14.0 })
+                        .width(Length::Fill),
+                );
                 if has_quotes {
-                    details = details.push(labeled_action(
-                        if show_quotes {
-                            "pan-down-symbolic"
-                        } else {
-                            "go-next-symbolic"
-                        },
-                        if show_quotes {
-                            "Hide quoted text"
-                        } else {
-                            "Show quoted text"
-                        },
-                        Message::ToggleQuote(mail.id),
-                    ));
+                    details = details.push(quote_action(mail.id, show_quotes));
                 }
             } else {
                 details = details.push(widget::text::body(if mail.snippet.is_empty() {
@@ -655,6 +647,35 @@ fn sender_row(mail: &Mail, collapsed: bool) -> Element<'static, Message> {
 fn short_date(mail: &Mail) -> String {
     let month = mail.date.month().to_string();
     format!("{} {}", &month[..3], mail.date.day())
+}
+
+fn quote_action(id: MessageId, show_quotes: bool) -> Element<'static, Message> {
+    labeled_action(
+        if show_quotes {
+            "pan-down-symbolic"
+        } else {
+            "go-next-symbolic"
+        },
+        if show_quotes {
+            "Hide quoted text"
+        } else {
+            "Show quoted text"
+        },
+        Message::ToggleQuote(id),
+    )
+}
+
+/// Drop quoted (`>`) lines from a plain-text body.
+fn strip_quote_lines(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    for line in text.lines() {
+        if line.trim_start().starts_with('>') {
+            continue;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    kept.trim_end().to_owned()
 }
 
 fn reader_scroll<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

@@ -1,5 +1,6 @@
 //! Desktop browser OAuth for the IMAP and SMTP XOAUTH2 providers.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oauth2::{CsrfToken, PkceCodeChallenge};
@@ -46,28 +47,10 @@ impl Profile {
                 "OAuth requires TLS with certificate validation.".into(),
             ));
         }
-        let id = std::env::var(client_env)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| match account.provider {
-                Provider::Google => option_env!("JMAIL_GOOGLE_CLIENT_ID").map(str::to_owned),
-                _ => option_env!("JMAIL_MICROSOFT_CLIENT_ID").map(str::to_owned),
-            })
-            .ok_or_else(|| {
-                Error::Config(format!(
-                    "Set {client_env} to Jmail's registered desktop OAuth client ID."
-                ))
-            })?;
-        let secret = if account.provider == Provider::Google {
-            std::env::var("JMAIL_GOOGLE_CLIENT_SECRET")
-                .ok()
-                .or_else(|| option_env!("JMAIL_GOOGLE_CLIENT_SECRET").map(str::to_owned))
-        } else {
-            None
-        };
+        let client = oauth_client(account.provider, client_env)?;
         Ok(Self {
-            id,
-            secret,
+            id: client.id,
+            secret: client.secret,
             authorize,
             token,
             scope,
@@ -110,6 +93,141 @@ struct Token {
     refresh_token: Option<String>,
     expires_in: Option<i64>,
 }
+
+/// OAuth client credentials: the public client ID and, when the provider still
+/// takes one, the (non-confidential for desktop apps) client secret.
+struct OAuthClient {
+    id: String,
+    secret: Option<String>,
+}
+
+/// Resolve the OAuth client, preferring explicit environment variables, then a
+/// user-supplied Google desktop client JSON, then values compiled into the
+/// binary at build time.
+fn oauth_client(provider: Provider, client_env: &str) -> Result<OAuthClient> {
+    if let Some(id) = std::env::var(client_env)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+    {
+        let secret = if provider == Provider::Google {
+            std::env::var("JMAIL_GOOGLE_CLIENT_SECRET")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        } else {
+            None
+        };
+        return Ok(OAuthClient { id, secret });
+    }
+
+    if provider == Provider::Google {
+        if let Some(client) = google_oauth_json()? {
+            return Ok(client);
+        }
+    }
+
+    let id = match provider {
+        Provider::Google => option_env!("JMAIL_GOOGLE_CLIENT_ID").map(str::to_owned),
+        _ => option_env!("JMAIL_MICROSOFT_CLIENT_ID").map(str::to_owned),
+    }
+    .filter(|value| !value.trim().is_empty());
+    let Some(id) = id else {
+        let hint = if provider == Provider::Google {
+            format!(
+                " and put your Google desktop client JSON at {}",
+                google_oauth_paths()
+                    .first()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "~/.config/jmail/google-oauth.json".into())
+            )
+        } else {
+            String::new()
+        };
+        return Err(Error::Config(format!(
+            "Set {client_env}{hint} to Jmail's registered desktop OAuth client ID."
+        )));
+    };
+    let secret = if provider == Provider::Google {
+        option_env!("JMAIL_GOOGLE_CLIENT_SECRET").map(str::to_owned)
+    } else {
+        None
+    };
+    Ok(OAuthClient { id, secret })
+}
+
+/// Places a Google OAuth client JSON is looked for, in priority order.
+fn google_oauth_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(path) = std::env::var_os("JMAIL_GOOGLE_OAUTH_JSON").filter(|path| !path.is_empty()) {
+        paths.push(PathBuf::from(path));
+    }
+    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME").filter(|path| !path.is_empty()) {
+        paths.push(PathBuf::from(config).join("jmail/google-oauth.json"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        paths.push(PathBuf::from(home).join(".config/jmail/google-oauth.json"));
+    }
+    paths
+}
+
+fn google_oauth_json() -> Result<Option<OAuthClient>> {
+    for path in google_oauth_paths() {
+        if path.is_file() {
+            return read_oauth_client(&path).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+fn read_oauth_client(path: &Path) -> Result<OAuthClient> {
+    warn_oauth_permissions(path);
+    let contents = std::fs::read_to_string(path).map_err(|error| {
+        Error::Config(format!(
+            "Could not read OAuth client {}: {error}",
+            path.display()
+        ))
+    })?;
+    parse_oauth_client(&contents).map_err(|error| {
+        Error::Config(format!("Invalid OAuth client {}: {error}", path.display()))
+    })
+}
+
+fn parse_oauth_client(contents: &str) -> std::result::Result<OAuthClient, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(contents).map_err(|error| format!("not valid JSON: {error}"))?;
+    let installed = value.get("installed").unwrap_or(&value);
+    let id = installed
+        .get("client_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| "missing installed.client_id".to_owned())?;
+    let secret = installed
+        .get("client_secret")
+        .and_then(serde_json::Value::as_str)
+        .filter(|secret| !secret.trim().is_empty())
+        .map(str::to_owned);
+    Ok(OAuthClient {
+        id: id.to_owned(),
+        secret,
+    })
+}
+
+fn warn_oauth_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = std::fs::metadata(path) {
+            if metadata.permissions().mode() & 0o077 != 0 {
+                tracing::warn!(
+                    path = %path.display(),
+                    "OAuth client file is readable by other users; run chmod 600 to restrict it"
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 
 impl Token {
     fn credential(&self) -> Credential {
@@ -283,5 +401,28 @@ mod tests {
             assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
         }
         assert_eq!(server.await.unwrap().unwrap(), "real");
+    }
+
+    #[test]
+    fn parses_an_installed_oauth_client() {
+        let client = parse_oauth_client(
+            r#"{"installed":{"client_id":"id.apps.googleusercontent.com","client_secret":"GOCSPX-secret","redirect_uris":["http://localhost"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(client.id, "id.apps.googleusercontent.com");
+        assert_eq!(client.secret.as_deref(), Some("GOCSPX-secret"));
+    }
+
+    #[test]
+    fn accepts_an_oauth_client_without_a_secret() {
+        let client = parse_oauth_client(r#"{"client_id":"id.apps.googleusercontent.com"}"#).unwrap();
+        assert_eq!(client.id, "id.apps.googleusercontent.com");
+        assert!(client.secret.is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_oauth_client_json() {
+        assert!(parse_oauth_client("{installed:}").is_err());
+        assert!(parse_oauth_client(r#"{"installed":{}}"#).is_err());
     }
 }

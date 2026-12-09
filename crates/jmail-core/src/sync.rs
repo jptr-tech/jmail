@@ -1750,9 +1750,9 @@ fn looks_like_html(text: &str) -> bool {
 }
 
 /// Flatten an HTML fragment into readable plain text: comments and the contents
-/// of `<script>`/`<style>` are dropped, tags become whitespace, and common HTML
-/// entities are decoded.
-fn html_to_text(html: &str) -> String {
+/// of `<script>`/`<style>` are dropped, block boundaries become line breaks,
+/// and common HTML entities are decoded.
+pub fn html_to_text(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
     let mut cursor = 0;
@@ -1785,10 +1785,48 @@ fn html_to_text(html: &str) -> String {
             continue;
         }
         // Any other tag is a boundary; its name carries no readable text.
-        out.push(' ');
+        // Keep block boundaries as line breaks so plain text (used for
+        // selection/copy) preserves paragraphs instead of one long line.
+        if is_block_tag(&lower[start..gt]) {
+            out.push('\n');
+        } else {
+            out.push(' ');
+        }
         cursor = gt;
     }
     decode_entities(&out)
+}
+
+/// Whether `tag` (the lowercased slice from `<` through `>`) bounds a block,
+/// in which case plain text should break the line there.
+fn is_block_tag(tag: &str) -> bool {
+    let name = tag
+        .trim_start_matches('<')
+        .trim_start_matches('/')
+        .split(|ch: char| ch.is_whitespace() || ch == '>' || ch == '/')
+        .next()
+        .unwrap_or("");
+    matches!(
+        name,
+        "br" | "p"
+            | "div"
+            | "tr"
+            | "li"
+            | "ul"
+            | "ol"
+            | "table"
+            | "blockquote"
+            | "section"
+            | "article"
+            | "header"
+            | "footer"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+    )
 }
 
 /// If `tag` (the lowercased slice from `<` through `>`) opens a raw-text element
