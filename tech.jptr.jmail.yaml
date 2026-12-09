@@ -42,6 +42,12 @@ modules:
         /app/share/metainfo/tech.jptr.jmail.metainfo.xml
       - install -Dm644 data/icons/hicolor/scalable/apps/tech.jptr.jmail.svg
         /app/share/icons/hicolor/scalable/apps/tech.jptr.jmail.svg
+      # COSMIC ships its theme defaults under /usr/share/cosmic, which a
+      # sandbox cannot see (/usr is reserved by Flatpak). Provide the subset
+      # that libcosmic reads (mode + per-surface frosted flags) so the host
+      # theme's glass/transparency resolves inside the sandbox too.
+      - install -d /app/share/cosmic
+      - cp -a cosmic-defaults/. /app/share/cosmic/
     sources:
       - type: file
         path: Cargo.toml
@@ -53,6 +59,9 @@ modules:
       - type: dir
         path: data
         dest: data
+      - type: dir
+        path: build-aux/flatpak/cosmic-defaults
+        dest: cosmic-defaults
       - type: file
         path: build-aux/flatpak/cargo-config.toml
         dest: .cargo

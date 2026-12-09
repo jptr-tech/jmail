@@ -58,10 +58,38 @@ fn main() -> iced::Result {
         Some(theme) => settings.theme(theme.cosmic()),
         None => settings,
     };
+    #[cfg(target_os = "linux")]
+    let settings = settings.theme(system_theme());
     let result = cosmic::app::run::<Jmail>(settings, open_db());
     #[cfg(windows)]
     branding::release_window_icon();
     result
+}
+
+/// Resolve the system theme used at startup.
+///
+/// `Settings::default()` asks cosmic-config for the system theme mode and, when
+/// it cannot resolve it, falls back to a fixed `ThemeType::Dark`. A fixed theme
+/// type ignores every later system-theme update. Start from the configured
+/// system dark theme instead so the user's palette, accent and frosted setting
+/// still apply. A user-selected mode is stored in `~/.config/cosmic` and is
+/// picked up normally.
+#[cfg(target_os = "linux")]
+fn system_theme() -> cosmic::Theme {
+    let theme = cosmic::theme::system_preference();
+    let theme = if matches!(&theme.theme_type, cosmic::theme::ThemeType::System { .. }) {
+        theme
+    } else {
+        cosmic::theme::system_dark()
+    };
+    let cosmic = theme.cosmic();
+    tracing::debug!(
+        name = %cosmic.name,
+        frosted_windows = cosmic.frosted_windows,
+        transparent = theme.transparent,
+        "startup theme"
+    );
+    theme
 }
 
 fn data_dir() -> PathBuf {
