@@ -11,10 +11,12 @@ async-channel.workspace = true
 async-imap.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
+html5ever = "0.38"
 imap-proto.workspace = true
 keyring.workspace = true
 lettre.workspace = true
 mail-parser.workspace = true
+markup5ever_rcdom = "0.38"
 oauth2 = { version = "5", default-features = false }
 open = "5"
 psl = "2"

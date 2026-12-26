@@ -22,8 +22,8 @@ use cosmic::iced::{self, keyboard, window, Length, Size, Subscription};
 use cosmic::{executor, widget, Action, Application, ApplicationExt, Core, Element};
 use jmail_core::{
     Account, AccountId, Address, Attachment, ContactIndex, Db, Event, Flags, Folder, FolderId,
-    Message as Mail, MessageBody, MessageId, OpPayload, OutgoingAttachment, QueuedMessage,
-    Security, SpecialUse, SyncCommand, SyncEngine, ThreadFilter, ThreadSummary,
+    Message as Mail, MessageBody, MessageId, MessageView, OpPayload, OutgoingAttachment,
+    QueuedMessage, Security, SpecialUse, SyncCommand, SyncEngine, ThreadFilter, ThreadSummary,
 };
 
 use composer::{ComposeMode, Composer};
@@ -238,7 +238,7 @@ struct Jmail {
     filter: ThreadFilter,
     selected: Option<Mail>,
     conversation: Vec<Mail>,
-    bodies: HashMap<MessageId, String>,
+    bodies: HashMap<MessageId, MessageView>,
     attachments: HashMap<MessageId, Vec<Attachment>>,
     collapsed: HashSet<MessageId>,
     show_quotes: HashSet<MessageId>,

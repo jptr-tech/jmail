@@ -1,11 +1,13 @@
 mod settings;
 
 use cosmic::iced::advanced::text::Wrapping;
+use cosmic::iced::font::{Style as FontStyle, Weight};
 use cosmic::iced::widget::{rule, tooltip::Position};
 use cosmic::iced::{self, Alignment, Color, Length};
 use cosmic::{theme, widget, Element, Theme};
 use jmail_core::{
-    Account, Flags, Folder, Message as Mail, MessageId, SpecialUse, ThreadFilter, ThreadSummary,
+    Account, Block, Flags, Folder, Inline, InlineStyle, Message as Mail, MessageId, MessageView,
+    SpecialUse, ThreadFilter, ThreadSummary,
 };
 
 use crate::composer::ComposeMode;
@@ -372,19 +374,10 @@ impl Jmail {
             if collapsed {
                 continue;
             }
-            if let Some(text) = self.bodies.get(&mail.id) {
+            if let Some(view) = self.bodies.get(&mail.id) {
                 let show_quotes = self.show_quotes.contains(&mail.id);
-                let has_quotes = text.lines().any(|line| line.trim_start().starts_with('>'));
-                let body = if has_quotes && !show_quotes {
-                    std::borrow::Cow::Owned(strip_quote_lines(text))
-                } else {
-                    std::borrow::Cow::Borrowed(text.as_str())
-                };
-                details = details.push(
-                    widget::selectable_text::body(body)
-                        .size(if self.readable { 16.0 } else { 14.0 })
-                        .width(Length::Fill),
-                );
+                let has_quotes = view.has_quotes();
+                details = details.push(message_view(view, self.readable, show_quotes));
                 if has_quotes {
                     details = details.push(quote_action(mail.id, show_quotes));
                 }
@@ -665,17 +658,180 @@ fn quote_action(id: MessageId, show_quotes: bool) -> Element<'static, Message> {
     )
 }
 
-/// Drop quoted (`>`) lines from a plain-text body.
-fn strip_quote_lines(text: &str) -> String {
-    let mut kept = String::with_capacity(text.len());
-    for line in text.lines() {
-        if line.trim_start().starts_with('>') {
+fn message_view(view: &MessageView, readable: bool, show_quotes: bool) -> Element<'static, Message> {
+    let base_size = if readable { 16.0 } else { 14.0 };
+    let link_color = accent(&theme::active());
+    if view.blocks.is_empty() {
+        return widget::text::body("No readable content.").into();
+    }
+    render_blocks(&view.blocks, base_size, link_color, show_quotes)
+}
+
+fn render_blocks(
+    blocks: &[Block],
+    base_size: f32,
+    link_color: Color,
+    show_quotes: bool,
+) -> Element<'static, Message> {
+    let mut column = widget::Column::new()
+        .width(Length::Fill)
+        .spacing((base_size * 0.45).max(6.0));
+    for block in blocks {
+        if !show_quotes && matches!(block, Block::Quote(_)) {
             continue;
         }
-        kept.push_str(line);
-        kept.push('\n');
+        column = match block {
+            Block::Paragraph(inlines) => {
+                column.push(rich_body(inlines, base_size, link_color, false))
+            }
+            Block::Heading { level, content } => {
+                let size = base_size
+                    * match level {
+                        1 => 1.55,
+                        2 => 1.35,
+                        3 => 1.2,
+                        4 => 1.1,
+                        _ => 1.05,
+                    };
+                column.push(rich_body(content, size, link_color, true))
+            }
+            Block::ListItem { marker, content } => {
+                let marker = widget::container(
+                    widget::text::body(marker.clone()).size(base_size),
+                )
+                .width(Length::Fixed(22.0));
+                let row = widget::Row::new()
+                    .align_y(Alignment::Start)
+                    .spacing(6)
+                    .width(Length::Fill)
+                    .push(marker)
+                    .push(rich_body(content, base_size, link_color, false));
+                column.push(row)
+            }
+            Block::Quote(blocks) => {
+                let inner = render_blocks(blocks, base_size, link_color, true);
+                column.push(
+                    widget::container(inner)
+                        .width(Length::Fill)
+                        .padding([6, 12])
+                        .class(theme::Container::custom(|theme| {
+                            widget::container::Style {
+                                background: Some(
+                                    blend(
+                                        surface_color(theme, Surface::Reader),
+                                        ink(theme),
+                                        0.045,
+                                    )
+                                    .into(),
+                                ),
+                                border: iced::Border {
+                                    radius: 6.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }
+                        })),
+                )
+            }
+            Block::Rule => column.push(row_separator(Surface::Reader)),
+            Block::Button { label, url } => {
+                let button = widget::button::standard(label.clone())
+                    .on_press(Message::OpenLink(url.clone()));
+                column.push(widget::Row::new().push(button))
+            }
+        };
     }
-    kept.trim_end().to_owned()
+    column.into()
+}
+
+fn rich_body(
+    inlines: &[Inline],
+    size: f32,
+    link_color: Color,
+    bold_default: bool,
+) -> Element<'static, Message> {
+    let spans = inline_spans(inlines, link_color, bold_default);
+    if spans.is_empty() {
+        return widget::Space::new().width(Length::Fill).into();
+    }
+    cosmic::iced::widget::rich_text(spans)
+        .size(size)
+        .width(Length::Fill)
+        .on_link_click(Message::OpenLink)
+        .into()
+}
+
+type StyledSpan = cosmic::iced::widget::text::Span<'static, String, cosmic::iced::Font>;
+
+fn inline_spans(
+    inlines: &[Inline],
+    link_color: Color,
+    bold_default: bool,
+) -> Vec<StyledSpan> {
+    let mut spans = Vec::new();
+    for inline in inlines {
+        match inline {
+            Inline::Text { text, style } => {
+                spans.push(styled_span(
+                    text.clone(),
+                    *style,
+                    bold_default,
+                    None,
+                    link_color,
+                ));
+            }
+            Inline::Link {
+                text,
+                url,
+                style,
+                ..
+            } => {
+                spans.push(styled_span(
+                    text.clone(),
+                    *style,
+                    bold_default,
+                    Some(url.as_str()),
+                    link_color,
+                ));
+            }
+            Inline::Break => {
+                spans.push(cosmic::iced::widget::span::<String, cosmic::iced::Font>("\n"));
+            }
+        }
+    }
+    spans
+}
+
+fn styled_span(
+    text: String,
+    style: InlineStyle,
+    bold_default: bool,
+    link: Option<&str>,
+    link_color: Color,
+) -> StyledSpan {
+    let mut font = if style.code {
+        cosmic::font::mono()
+    } else {
+        cosmic::font::default()
+    };
+    font.weight = if style.bold || bold_default {
+        Weight::Bold
+    } else {
+        Weight::Normal
+    };
+    font.style = if style.italic {
+        FontStyle::Italic
+    } else {
+        FontStyle::Normal
+    };
+    let mut span = cosmic::iced::widget::span::<String, cosmic::iced::Font>(text).font(font);
+    if style.strike {
+        span = span.strikethrough(true);
+    }
+    if let Some(url) = link {
+        span = span.color(link_color).link(url.to_string());
+    }
+    span
 }
 
 fn reader_scroll<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

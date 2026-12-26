@@ -14,6 +14,7 @@ pub mod folder;
 pub mod imap;
 pub mod markdown;
 pub mod message;
+pub mod message_view;
 pub mod oauth;
 pub mod outgoing;
 pub mod secrets;
@@ -34,6 +35,7 @@ pub use events::Event;
 pub use folder::{Folder, FolderId, SpecialUse};
 pub use markdown::{StyleKind, StyleRange};
 pub use message::{Address, Attachment, Flags, Message, MessageBody, MessageId, NewMessage};
+pub use message_view::{Block, Inline, InlineStyle, MessageView};
 pub use outgoing::{
     parse_address, parse_address_list, prefixed_subject, reply_address, reply_recipients,
     sanitize_header, select_reply_target, DraftRef, OutgoingAttachment, OutgoingMessage,

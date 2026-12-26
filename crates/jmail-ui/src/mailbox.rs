@@ -185,7 +185,7 @@ impl Jmail {
         for mail in messages {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.bodies.entry(mail.id) {
                 if let Some(body) = self.db.message_body(mail.id).ok().flatten() {
-                    entry.insert(body.plain_text());
+                    entry.insert(body.reading_view());
                 }
             }
             if mail.has_attachments && !self.attachments.contains_key(&mail.id) {
@@ -331,7 +331,7 @@ impl Jmail {
                             .any(|thread| thread.messages.iter().any(|mail| mail.id == message))
                     {
                         if let Some(body) = self.db.message_body(message).ok().flatten() {
-                            self.bodies.insert(message, body.plain_text());
+                            self.bodies.insert(message, body.reading_view());
                         }
                         if let Ok(attachments) = self.db.attachments(message) {
                             self.attachments.insert(message, attachments);
