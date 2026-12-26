@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jmail Privacy Policy</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.6 system-ui, sans-serif; max-width: 44rem; margin: 3rem auto; padding: 0 1.25rem; }
+  h1 { line-height: 1.2; }
+  footer { margin-top: 3rem; border-top: 1px solid #8884; padding-top: 1rem; }
+</style>
+</head>
+<body>
+<h1>Jmail Privacy Policy</h1>
+<p><strong>Effective date:</strong> December 26, 2026</p>
+
+<p>Jmail is an open-source desktop email client. It is developed by jptr and
+does not operate any backend servers or hosted services. This policy explains
+what happens to data when you use Jmail, including when you sign in with
+Google.</p>
+
+<h2>Summary</h2>
+<ul>
+  <li>Jmail does not collect your data. There is no telemetry, analytics, crash
+  reporting, tracking, advertising, or developer-operated server.</li>
+  <li>Email and account data goes directly between your device and the mail
+  provider you configure.</li>
+  <li>Data is stored locally on your device. Jmail does not receive, store,
+  sell, or share it.</li>
+</ul>
+
+<h2>Information Jmail does not collect</h2>
+<p>Jmail does not collect, transmit to the developer, or sell:</p>
+<ul>
+  <li>Usage statistics, analytics, diagnostics, or crash reports</li>
+  <li>Advertising identifiers or tracking data</li>
+  <li>Contact information, names, or email addresses</li>
+  <li>Email contents, metadata, or attachments</li>
+</ul>
+<p>Jmail has no user accounts, no server-side storage, and no third-party
+analytics or advertising SDKs.</p>
+
+<h2>Data accessed through Google user data</h2>
+<p>When you choose to sign in to a Gmail account with Google OAuth, Jmail
+requests the <code>https://mail.google.com/</code> scope. This grants access to
+the Gmail mailbox and is required to connect to Gmail's IMAP and SMTP servers
+using OAuth.</p>
+<ul>
+  <li><strong>Data accessed:</strong> email messages, headers, bodies,
+  attachments, labels, folders, flags, recipient addresses, and the OAuth access
+  and refresh tokens needed to authenticate with Google.</li>
+  <li><strong>How it is used:</strong> solely to provide email client
+  functionality you request: signing in, receiving and syncing mail, displaying
+  and searching messages locally, organizing or flagging messages, composing,
+  sending, opening attachments, and showing optional notifications.</li>
+  <li><strong>Storage:</strong> messages and settings are stored in a local
+  SQLite database and configuration files on your device. OAuth tokens are
+  stored in your operating system's credential store/keyring, or in the local
+  database only when the development-only <code>JMAIL_DEV_PLAINTEXT=1</code>
+  setting is enabled.</li>
+  <li><strong>Transmission and sharing:</strong> Jmail transmits data directly
+  between your device and Google's or your mail provider's servers. Jmail's
+  developer never receives your data. Jmail does not share, transfer, or sell
+  Google user data to any third party. Remote content embedded in emails may be
+  loaded from the sender's servers if you enable remote images; you can turn
+  this off in Jmail's settings.</li>
+  <li><strong>Retention:</strong> Data remains on your device until you remove
+  the account, delete messages or folders, delete Jmail's local data directory,
+  or uninstall the application. The developer retains no copies.</li>
+  <li><strong>Deletion and revocation:</strong> You can delete locally stored
+  data by removing the account in Jmail or deleting Jmail's local data
+  directory, and you can revoke Jmail's access to your Google Account at
+  <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+</ul>
+
+<h2>Google API Services User Data Policy</h2>
+<p>Jmail's use and transfer of information received from Google APIs adheres to
+the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google
+API Services User Data Policy</a>, including the Limited Use requirements. In
+particular, Jmail does not use or transfer Google user data for advertising,
+marketing, profiling, creditworthiness, or training machine learning models;
+does not sell it; does not allow humans to read it; and transfers it only as
+necessary to provide the email features you request or as required by law or
+security.</p>
+
+<h2>Other mail providers</h2>
+<p>If you connect an account from another provider, Jmail connects directly to
+the IMAP and SMTP servers you configure, or to that provider's OAuth service.
+That provider's own privacy policy governs the data on their servers.</p>
+
+<h2>Contact</h2>
+<p>Questions about this policy can be sent through
+<a href="https://github.com/jptr-tech/jmail/issues">github.com/jptr-tech/jmail/issues</a>.</p>
+
+<footer>
+<a href="index.html">Home</a> ·
+<a href="terms.html">Terms of Service</a> ·
+<a href="https://github.com/jptr-tech/jmail">Source Code</a>
+</footer>
+</body>
+</html>
