@@ -1277,15 +1277,26 @@ async fn apply_queued_op(
                 folders.push(destination_id);
             }
             None => {
+                let mut groups: std::collections::BTreeMap<(String, i64), Vec<u32>> =
+                    Default::default();
                 for message in messages {
                     folders.push(FolderId(message.folder_id));
                     let mut flags = Flags::from_i64(message.flags);
                     flags.seen = true;
-                    session.set_flags(&message.path, message.uid, flags).await?;
+                    groups
+                        .entry((message.path.clone(), flags.to_i64()))
+                        .or_default()
+                        .push(message.uid);
+                }
+                for ((path, bits), uids) in groups {
+                    session
+                        .set_flags_many(&path, &uids, Flags::from_i64(bits))
+                        .await?;
                 }
             }
         },
         OpPayload::Flags { bit, value, messages } => {
+            let mut groups: std::collections::BTreeMap<(String, i64), Vec<u32>> = Default::default();
             for message in messages {
                 folders.push(FolderId(message.folder_id));
                 let mut flags = Flags::from_i64(message.flags);
@@ -1294,7 +1305,15 @@ async fn apply_queued_op(
                 } else if *bit == Flags::FLAGGED {
                     flags.flagged = *value;
                 }
-                session.set_flags(&message.path, message.uid, flags).await?;
+                groups
+                    .entry((message.path.clone(), flags.to_i64()))
+                    .or_default()
+                    .push(message.uid);
+            }
+            for ((path, bits), uids) in groups {
+                session
+                    .set_flags_many(&path, &uids, Flags::from_i64(bits))
+                    .await?;
             }
         }
     }

@@ -221,7 +221,12 @@ impl Jmail {
             .unwrap_or_default();
         let messages: Vec<_> = locations
             .into_iter()
-            .filter(|(_, id, _, _, _)| flag.is_some() || *id == mail.folder_id)
+            .filter(|(_, id, _, _, flags)| match flag {
+                Some((bit, value)) if bit == Flags::SEEN => flags.seen != value,
+                Some((bit, value)) if bit == Flags::FLAGGED => flags.flagged != value,
+                Some(_) => true,
+                None => *id == mail.folder_id,
+            })
             .map(|(message, folder, path, uid, flags)| QueuedMessage {
                 message_id: message.0,
                 folder_id: folder.0,

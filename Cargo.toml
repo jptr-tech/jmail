@@ -10,7 +10,7 @@ iced_wgpu = { path = "crates/iced-wgpu" }
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/jptr/jmail"
+repository = "https://github.com/jptr-tech/jmail"
 authors = ["jptr"]
 
 [workspace.dependencies]

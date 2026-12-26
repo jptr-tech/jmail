@@ -24,8 +24,6 @@ finish-args:
   # Follow live COSMIC theme/config changes via the settings daemon.
   - --talk-name=com.system76.CosmicSettingsDaemon
   - --talk-name=com.system76.CosmicSettingsDaemon.*
-  # User-supplied Google desktop OAuth client (google-oauth.json).
-  - --filesystem=xdg-config/jmail:ro
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.gnome.evolution.dataserver.Sources5
   - --talk-name=org.gnome.evolution.dataserver.AddressBook10
@@ -36,7 +34,6 @@ build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
     CARGO_NET_OFFLINE: 'true'
-    JMAIL_GOOGLE_CLIENT_ID: 'http://317612345302-rd0g5komlq3kpurdl6fnemjn8kd792sh.apps.googleusercontent.com/'
 
 modules:
   - name: jmail

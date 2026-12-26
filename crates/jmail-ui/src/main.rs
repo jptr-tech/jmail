@@ -115,9 +115,15 @@ fn open_db() -> Db {
             tracing::error!(%error, "Could not seed demo mail");
         }
     }
-    const MIGRATION: &str = "threading.rebuilt_v2";
-    if db.get_setting(MIGRATION).ok().flatten().is_none() && db.rethread_all().is_ok() {
-        let _ = db.set_setting(MIGRATION, "1");
+    // Conversations are derived from headers and can be left incomplete after
+    // an interrupted sync or an older cache. Rebuilding is incremental (only
+    // changed rows are written), so always heal on startup.
+    match db.rethread_all() {
+        Ok(changed) if changed > 0 => {
+            tracing::info!(changed, "rebuilt conversation threads");
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "could not rebuild conversation threads"),
     }
     db
 }

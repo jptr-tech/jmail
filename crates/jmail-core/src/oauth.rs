@@ -101,9 +101,18 @@ struct OAuthClient {
     secret: Option<String>,
 }
 
+/// Jmail's registered Google desktop OAuth client. Google treats the client
+/// secret for installed apps as public, so it is embedded in the binary.
+const EMBEDDED_GOOGLE_OAUTH_CLIENT: &str = include_str!("google-oauth-client.json");
+
+fn embedded_google_oauth_client() -> OAuthClient {
+    parse_oauth_client(EMBEDDED_GOOGLE_OAUTH_CLIENT)
+        .expect("embedded Google OAuth client is invalid")
+}
+
 /// Resolve the OAuth client, preferring explicit environment variables, then a
 /// user-supplied Google desktop client JSON, then values compiled into the
-/// binary at build time.
+/// binary at build time, and finally Jmail's embedded Google client.
 fn oauth_client(provider: Provider, client_env: &str) -> Result<OAuthClient> {
     if let Some(id) = std::env::var(client_env)
         .ok()
@@ -123,35 +132,34 @@ fn oauth_client(provider: Provider, client_env: &str) -> Result<OAuthClient> {
         if let Some(client) = google_oauth_json()? {
             return Ok(client);
         }
+        if let Some(id) = option_env!("JMAIL_GOOGLE_CLIENT_ID")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let secret = option_env!("JMAIL_GOOGLE_CLIENT_SECRET")
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            return Ok(OAuthClient {
+                id: id.to_owned(),
+                secret,
+            });
+        }
+        return Ok(embedded_google_oauth_client());
     }
 
-    let id = match provider {
-        Provider::Google => option_env!("JMAIL_GOOGLE_CLIENT_ID").map(str::to_owned),
-        _ => option_env!("JMAIL_MICROSOFT_CLIENT_ID").map(str::to_owned),
-    }
-    .filter(|value| !value.trim().is_empty());
-    let Some(id) = id else {
-        let hint = if provider == Provider::Google {
-            format!(
-                " and put your Google desktop client JSON at {}",
-                google_oauth_paths()
-                    .first()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| "~/.config/jmail/google-oauth.json".into())
-            )
-        } else {
-            String::new()
-        };
-        return Err(Error::Config(format!(
-            "Set {client_env}{hint} to Jmail's registered desktop OAuth client ID."
-        )));
-    };
-    let secret = if provider == Provider::Google {
-        option_env!("JMAIL_GOOGLE_CLIENT_SECRET").map(str::to_owned)
-    } else {
-        None
-    };
-    Ok(OAuthClient { id, secret })
+    let id = option_env!("JMAIL_MICROSOFT_CLIENT_ID")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            Error::Config(format!(
+                "Set {client_env} to Jmail's registered desktop OAuth client ID."
+            ))
+        })?;
+    Ok(OAuthClient {
+        id: id.to_owned(),
+        secret: None,
+    })
 }
 
 /// Places a Google OAuth client JSON is looked for, in priority order.
@@ -424,5 +432,12 @@ mod tests {
     fn rejects_invalid_oauth_client_json() {
         assert!(parse_oauth_client("{installed:}").is_err());
         assert!(parse_oauth_client(r#"{"installed":{}}"#).is_err());
+    }
+
+    #[test]
+    fn embedded_google_oauth_client_is_valid() {
+        let client = embedded_google_oauth_client();
+        assert!(client.id.ends_with(".apps.googleusercontent.com"));
+        assert!(client.secret.as_deref().is_some_and(|secret| !secret.is_empty()));
     }
 }

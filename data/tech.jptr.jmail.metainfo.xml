@@ -21,8 +21,8 @@
     </ul>
   </description>
   <launchable type="desktop-id">tech.jptr.jmail.desktop</launchable>
-  <url type="homepage">https://github.com/jptr/jmail</url>
-  <url type="bugtracker">https://github.com/jptr/jmail/issues</url>
+  <url type="homepage">https://jptr.tech/jmail/</url>
+  <url type="bugtracker">https://github.com/jptr-tech/jmail/issues</url>
   <developer id="tech.jptr">
     <name>jptr</name>
   </developer>

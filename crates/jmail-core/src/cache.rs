@@ -436,6 +436,23 @@ impl Db {
         let reply_to_json =
             serde_json::to_string(&message.reply_to).unwrap_or_else(|_| "[]".into());
         let refs = message.references.join(" ");
+        let explicit_thread_id = !message.thread_id.is_empty();
+        // New headers arrive without a thread assignment. Give them a unique
+        // provisional key rather than an empty string, which would group every
+        // pending message into one giant conversation until rethreading runs.
+        let thread_id = if message.thread_id.is_empty() {
+            let normalized = crate::threading::normalize_message_id(&message.message_id);
+            if normalized.is_empty() {
+                format!(
+                    "pending-{}-{}-{}",
+                    message.account_id.0, message.folder_id.0, message.uid
+                )
+            } else {
+                normalized
+            }
+        } else {
+            message.thread_id.clone()
+        };
         // A message can move between folders (which changes its UID) while our
         // optimistic cache row still holds the old UID. Drop any stale row for
         // the same message-id in this folder so the re-fetch doesn't duplicate.
@@ -460,7 +477,7 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT(folder_id, uid) DO UPDATE SET
                 message_id = excluded.message_id,
-                thread_id = excluded.thread_id,
+                thread_id = CASE WHEN ?20 THEN excluded.thread_id ELSE messages.thread_id END,
                 in_reply_to = excluded.in_reply_to,
                 refs = excluded.refs,
                 subject = excluded.subject,
@@ -480,7 +497,7 @@ impl Db {
                 message.folder_id.0,
                 message.uid as i64,
                 message.message_id,
-                message.thread_id,
+                thread_id,
                 message.subject,
                 message.from.name,
                 message.from.email,
@@ -495,6 +512,7 @@ impl Db {
                 message.in_reply_to,
                 refs,
                 reply_to_json,
+                explicit_thread_id,
             ],
         )
         .map_err(storage)?;
@@ -2215,6 +2233,81 @@ mod tests {
         assert_eq!(thread[1].id, reply);
         let locations = db.thread_locations(account, "root@t").unwrap();
         assert_eq!(locations.len(), 2, "thread actions must exclude unrelated alerts");
+    }
+
+    #[test]
+    fn unthreaded_messages_stay_separate_and_rethread_heals_blanks() {
+        let db = db();
+        db.seed_demo().unwrap();
+        let account = db.accounts().unwrap()[0].id;
+        let folder = db
+            .folders(account)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.special_use == SpecialUse::Inbox)
+            .unwrap()
+            .id;
+        let make = |uid: u32, message_id: &str| NewMessage {
+            account_id: account,
+            folder_id: folder,
+            uid,
+            message_id: message_id.into(),
+            thread_id: String::new(),
+            in_reply_to: String::new(),
+            references: vec![],
+            subject: "Today's Headlines".into(),
+            from: Address::new("The Boston Globe", "globe@example.org"),
+            to: vec![],
+            cc: vec![],
+            reply_to: Vec::new(),
+            date: OffsetDateTime::now_utc(),
+            flags: Flags::default(),
+            snippet: "hi".into(),
+            has_attachments: false,
+            body_text: None,
+            body_html: None,
+        };
+        let first = db.upsert_message(&make(900, "globe-1@x")).unwrap();
+        let second = db.upsert_message(&make(901, "globe-2@x")).unwrap();
+        assert_ne!(
+            db.get_message(first).unwrap().unwrap().thread_id,
+            db.get_message(second).unwrap().unwrap().thread_id,
+            "newsletters without threading headers must not share a thread"
+        );
+
+        // Simulate an interrupted sync / old cache that left blank thread ids.
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE messages SET thread_id = '' WHERE account_id = ?1",
+                params![account.0],
+            )
+            .unwrap();
+        let changed = db.rethread_account(account).unwrap();
+        assert!(changed > 0);
+        let remaining: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE account_id = ?1 AND thread_id = ''",
+                params![account.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+        let first_thread = db.get_message(first).unwrap().unwrap().thread_id;
+        let second_thread = db.get_message(second).unwrap().unwrap().thread_id;
+        assert_ne!(first_thread, second_thread);
+        assert!(!first_thread.is_empty());
+
+        // Re-fetching a header must not wipe an existing thread assignment.
+        db.upsert_message(&make(900, "globe-1@x")).unwrap();
+        assert_eq!(
+            db.get_message(first).unwrap().unwrap().thread_id,
+            first_thread
+        );
     }
 
     #[test]

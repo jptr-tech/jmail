@@ -456,6 +456,22 @@ impl ImapSession {
 
     /// Replace a message's flags on the server.
     pub async fn set_flags(&mut self, path: &str, uid: u32, flags: Flags) -> Result<()> {
+        self.set_flags_many(path, &[uid], flags).await
+    }
+
+    /// Replace the flags of several messages in one mailbox. UIDs are sent in
+    /// bounded `UID STORE` batches so a thread-wide action does not cost one
+    /// SELECT+STORE round trip per message.
+    pub async fn set_flags_many(
+        &mut self,
+        path: &str,
+        uids: &[u32],
+        flags: Flags,
+    ) -> Result<()> {
+        const STORE_CHUNK: usize = 500;
+        if uids.is_empty() {
+            return Ok(());
+        }
         self.select(path).await?;
         let mut stored = String::new();
         if flags.seen {
@@ -476,14 +492,21 @@ impl ImapSession {
         } else {
             format!("FLAGS ({stored})")
         };
-        let stream = self
-            .session
-            .uid_store(uid.to_string(), query)
-            .await
-            .map_err(protocol)?;
-        tokio::pin!(stream);
-        while let Some(item) = stream.next().await {
-            item.map_err(protocol)?;
+        for chunk in uids.chunks(STORE_CHUNK) {
+            let set = chunk
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let stream = self
+                .session
+                .uid_store(set, query.clone())
+                .await
+                .map_err(protocol)?;
+            tokio::pin!(stream);
+            while let Some(item) = stream.next().await {
+                item.map_err(protocol)?;
+            }
         }
         Ok(())
     }
