@@ -202,9 +202,8 @@ impl Db {
             "INSERT INTO accounts
                 (name, email, display_name, provider, auth, username,
                  imap_host, imap_port, imap_security, smtp_host, smtp_port,
-                 smtp_security, color, enabled, goa_object_path,
-                 accept_invalid_certs)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                 smtp_security, color, enabled, accept_invalid_certs)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 account.name,
                 account.email,
@@ -220,7 +219,6 @@ impl Db {
                 account.smtp_security.to_i64(),
                 account.color,
                 account.enabled as i64,
-                account.goa_object_path,
                 account.accept_invalid_certs as i64,
             ],
         )
@@ -234,8 +232,7 @@ impl Db {
             .prepare(
                 "SELECT id, name, email, display_name, provider, auth, username,
                         imap_host, imap_port, imap_security, smtp_host, smtp_port,
-                        smtp_security, color, enabled, goa_object_path,
-                        accept_invalid_certs
+                        smtp_security, color, enabled, accept_invalid_certs
                  FROM accounts ORDER BY id",
             )
             .map_err(storage)?;
@@ -247,30 +244,8 @@ impl Db {
         Ok(rows)
     }
 
-    /// Look up the account backed by a given GNOME Online Accounts object path.
-    pub fn account_by_goa_path(&self, object_path: &str) -> Result<Option<Account>> {
-        let conn = self.lock()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, name, email, display_name, provider, auth, username,
-                        imap_host, imap_port, imap_security, smtp_host, smtp_port,
-                        smtp_security, color, enabled, goa_object_path,
-                        accept_invalid_certs
-                 FROM accounts WHERE goa_object_path = ?1",
-            )
-            .map_err(storage)?;
-        let account = stmt
-            .query_map(params![object_path], map_account)
-            .map_err(storage)?
-            .next()
-            .transpose()
-            .map_err(storage)?;
-        Ok(account)
-    }
-
     /// Update the server configuration of an existing account. The local-only
-    /// fields (`enabled`, `color`) and the row identity are left untouched, so
-    /// a user's enable/disable choice survives a GOA re-import.
+    /// fields (`enabled`, `color`) and the row identity are left untouched.
     pub fn update_account_config(&self, account: &Account) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -278,8 +253,7 @@ impl Db {
                 name = ?2, email = ?3, display_name = ?4, provider = ?5,
                 auth = ?6, username = ?7, imap_host = ?8, imap_port = ?9,
                 imap_security = ?10, smtp_host = ?11, smtp_port = ?12,
-                smtp_security = ?13, goa_object_path = ?14,
-                accept_invalid_certs = ?15
+                smtp_security = ?13, accept_invalid_certs = ?14
              WHERE id = ?1",
             params![
                 account.id.0,
@@ -295,7 +269,6 @@ impl Db {
                 account.smtp_host,
                 account.smtp_port as i64,
                 account.smtp_security.to_i64(),
-                account.goa_object_path,
                 account.accept_invalid_certs as i64,
             ],
         )
@@ -1350,8 +1323,7 @@ impl Db {
             .prepare(
                 "SELECT id, name, email, display_name, provider, auth, username,
                         imap_host, imap_port, imap_security, smtp_host, smtp_port,
-                        smtp_security, color, enabled, goa_object_path,
-                        accept_invalid_certs
+                        smtp_security, color, enabled, accept_invalid_certs
                  FROM accounts WHERE id = ?1",
             )
             .map_err(storage)?;
@@ -1772,8 +1744,7 @@ fn map_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         smtp_security: Security::from_i64(row.get(12)?),
         color: row.get(13)?,
         enabled: row.get::<_, i64>(14)? != 0,
-        goa_object_path: row.get(15)?,
-        accept_invalid_certs: row.get::<_, i64>(16)? != 0,
+        accept_invalid_certs: row.get::<_, i64>(15)? != 0,
     })
 }
 
@@ -1976,8 +1947,8 @@ const SCHEMA_V5: &str = r#"
 ALTER TABLE messages ADD COLUMN reply_to_json TEXT NOT NULL DEFAULT '[]';
 "#;
 
-/// Marks accounts sourced from GNOME Online Accounts and stores the object path
-/// used to reconcile them with the system account each launch.
+/// Legacy schema: formerly marked accounts imported from GNOME Online Accounts.
+/// The column is kept so existing caches still upgrade without a table rebuild.
 const SCHEMA_V6: &str = r#"
 ALTER TABLE accounts ADD COLUMN goa_object_path TEXT;
 "#;
@@ -2638,22 +2609,6 @@ mod tests {
         assert_eq!(db.get_setting("theme").unwrap(), None);
         db.set_setting("theme", "dark").unwrap();
         assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
-    }
-
-    #[test]
-    fn goa_account_round_trips_and_is_findable() {
-        let db = db();
-        let path = "/org/gnome/OnlineAccounts/Accounts/account_1";
-        let mut account = Account::generic("you@example.com");
-        account.goa_object_path = Some(path.to_string());
-        let id = db.insert_account(&account).unwrap();
-
-        let found = db.account_by_goa_path(path).unwrap().expect("account");
-        assert_eq!(found.id, id);
-        assert_eq!(found.goa_object_path.as_deref(), Some(path));
-
-        db.set_account_enabled(id, false).unwrap();
-        assert!(!db.account(id).unwrap().unwrap().enabled);
     }
 
     #[test]

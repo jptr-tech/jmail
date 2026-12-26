@@ -53,8 +53,6 @@ Test suites and their approximate sizes:
 - `crates/jmail-core/tests/imap_sync.rs` — end-to-end against the mock server.
 - `crates/jmail-ui` — pure-function/UI unit tests (binary crate; run via
   `cargo test -p jmail-ui`).
-- GOA mock (ignored by default):
-  `dbus-run-session -- cargo test -p jmail-core --test goa_mock -- --ignored`.
 - Live EDS address-book read (ignored by default, needs a GNOME session):
   `cargo test -p jmail-core contacts::tests::reads_the_live_address_books -- --ignored`.
 

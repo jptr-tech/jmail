@@ -23,10 +23,10 @@ flatpak run tech.jptr.jmail
 ~~~
 
 A local Linux build needs the X11/Wayland development libraries and
-libxkbcommon. The Flatpak build prepares its locked Cargo dependencies with
-`make flatpak-sources` and then builds offline in the SDK. Existing GNOME
-Online Accounts in the Jmail cache and recipient suggestions from GNOME address
-books are supported on Linux.
+libxkbcommon. The Flatpak uses the Freedesktop runtime with the COSMIC BaseApp,
+prepares its locked Cargo dependencies with `make flatpak-sources`, and then
+builds offline in the SDK. Recipient suggestions from GNOME address books are
+supported on Linux when Evolution Data Server is running.
 
 ## Develop with a mock mailbox
 

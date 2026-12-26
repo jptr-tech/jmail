@@ -102,7 +102,6 @@ impl Setup {
         if !account.smtp_host.is_empty() {
             account.smtp_port = port(&self.ports[1])?;
         }
-        account.goa_object_path = None;
         Ok(account)
     }
 

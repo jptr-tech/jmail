@@ -11,8 +11,6 @@ pub mod discovery;
 pub mod error;
 pub mod events;
 pub mod folder;
-#[cfg(target_os = "linux")]
-pub mod goa;
 pub mod imap;
 pub mod markdown;
 pub mod message;
@@ -30,7 +28,7 @@ pub use contacts::{
     accept_suggestion, gnome_contacts, insertable_address, recipient_token, ContactIndex,
     RecipientStat, RecipientToken,
 };
-pub use credentials::{Credential, Purpose};
+pub use credentials::Credential;
 pub use error::{Error, Result};
 pub use events::Event;
 pub use folder::{Folder, FolderId, SpecialUse};

@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 
 use crate::account::AccountId;
 use crate::cache::{Db, OpPayload, PendingOp};
-use crate::credentials::{self, Credential, Purpose};
+use crate::credentials::{self, Credential};
 use crate::error::{Error, Result};
 use crate::events::Event;
 use crate::folder::{FolderId, SpecialUse};
@@ -210,7 +210,7 @@ impl SyncEngine {
             routing.insert(account_id, command_tx);
         }
 
-        if let Err(error) = credentials::for_account(&self.db, &account, Purpose::Imap).await {
+        if let Err(error) = credentials::for_account(&self.db, &account).await {
             self.routing.lock().unwrap().remove(&account_id);
             tracing::warn!(account = account_id.0, %error, "cannot resolve account credentials");
             let message = format!("cannot authenticate {}: {error}", account.email);
@@ -325,7 +325,7 @@ async fn run_session(
         .account(account)?
         .ok_or(Error::AccountNotFound(account.0))?;
     let trust = TlsTrust::for_account(&account_row)?;
-    let credential = credentials::for_account(db, &account_row, Purpose::Imap).await?;
+    let credential = credentials::for_account(db, &account_row).await?;
     let mut session = ImapSession::connect(settings.clone(), credential, &trust).await?;
     let supports_move = session.supports_move();
     tracing::info!(
@@ -628,7 +628,7 @@ async fn run_session(
                 delete_draft,
             }) => {
                 tracing::info!(account = account.0, id, "sending composed message");
-                match credentials::for_account(db, &account_row, Purpose::Smtp).await {
+                match credentials::for_account(db, &account_row).await {
                     Ok(credential) => {
                         send_message(
                             db,

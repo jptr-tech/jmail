@@ -2,26 +2,31 @@
 #
 # Run make flatpak-sources before invoking flatpak-builder directly.
 app-id: tech.jptr.jmail
-runtime: org.gnome.Platform
-runtime-version: '50'
-sdk: org.gnome.Sdk
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+base: com.system76.Cosmic.BaseApp
+base-version: stable
+sdk: org.freedesktop.Sdk
 command: jmail
 
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 
 finish-args:
-  # Mail, OAuth, discovery, and optional GNOME integration.
+  # Mail, OAuth, discovery, and optional address-book integration.
   - --share=network
+  - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
   # libcosmic reads the host's theme mode, colors, and glass settings here.
   - --filesystem=xdg-config/cosmic:ro
+  # Follow live COSMIC theme/config changes via the settings daemon.
+  - --talk-name=com.system76.CosmicSettingsDaemon
+  - --talk-name=com.system76.CosmicSettingsDaemon.*
   # User-supplied Google desktop OAuth client (google-oauth.json).
   - --filesystem=xdg-config/jmail:ro
   - --talk-name=org.freedesktop.secrets
-  - --talk-name=org.gnome.OnlineAccounts
   - --talk-name=org.gnome.evolution.dataserver.Sources5
   - --talk-name=org.gnome.evolution.dataserver.AddressBook10
   - --talk-name=org.gnome.evolution.dataserver.Subprocess.Backend.*
