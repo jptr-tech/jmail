@@ -460,6 +460,30 @@ impl Jmail {
             .filter(|composer| composer.busy.is_none())
     }
 
+    pub(super) fn open_mailto(&mut self, uri: &str) -> Task<Message> {
+        let Some(mailto) = crate::composer::parse_mailto(uri) else {
+            return Task::none();
+        };
+        let task = self.compose(ComposeMode::New);
+        if let Some(composer) = &mut self.composer {
+            if !mailto.to.is_empty() {
+                composer.recipients[0] = mailto.to;
+            }
+            if !mailto.cc.is_empty() {
+                composer.recipients[1] = mailto.cc;
+            }
+            if !mailto.bcc.is_empty() {
+                composer.recipients[2] = mailto.bcc;
+            }
+            composer.subject = mailto.subject;
+            if !mailto.body.is_empty() {
+                composer.content =
+                    cosmic::iced::widget::text_editor::Content::with_text(&mailto.body);
+            }
+        }
+        task
+    }
+
     pub(super) fn compose(&mut self, mode: ComposeMode) -> Task<Message> {
         if self.composer.is_some() {
             self.status = "Finish or close the current message first.".into();
@@ -894,7 +918,7 @@ fn notification(account: AccountId, mail: Mail, group: bool) -> Task<Message> {
             let _ = tokio::task::spawn_blocking(move || {
                 let mut toast = notify_rust::Notification::new();
                 toast
-                    .appname("Jmail")
+                    .appname("JMail")
                     .summary(subject(&mail))
                     .body(mail.from.display());
                 #[cfg(target_os = "linux")]

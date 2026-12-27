@@ -12,7 +12,7 @@ agent; delegate them to the **executor** subagent and read back its summary.
 
 ## Project
 
-Jmail is a fast, keyboard-driven GTK4 + libadwaita email client for GNOME,
+JMail is a fast, keyboard-driven GTK4 + libadwaita email client for GNOME,
 written in Rust (gtk-rs / libadwaita / WebKitGTK 6.0). Flatpak app id
 `tech.jptr.jmail`.
 

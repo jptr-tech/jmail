@@ -138,13 +138,13 @@ impl Setup {
                 widget::text::title2(match (account.id.0 == 0, self.details, first_account) {
                     (false, _, _) => "Edit email account",
                     (true, true, _) => "Connect your account",
-                    (true, false, true) => "Welcome to Jmail",
+                    (true, false, true) => "Welcome to JMail",
                     _ => "Add an email account",
                 })
                 .align_x(Alignment::Center),
             );
         let description = if !self.details {
-            "Enter your email address to find your provider’s settings and bring your mail into Jmail."
+            "Enter your email address to find your provider’s settings and bring your mail into JMail."
         } else if account.auth == AuthKind::OAuth2 {
             "Review your mail servers, then finish signing in in your browser."
         } else {

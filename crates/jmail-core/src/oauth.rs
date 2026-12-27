@@ -153,7 +153,7 @@ fn oauth_client(provider: Provider, client_env: &str) -> Result<OAuthClient> {
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             Error::Config(format!(
-                "Set {client_env} to Jmail's registered desktop OAuth client ID."
+                "Set {client_env} to JMail's registered desktop OAuth client ID."
             ))
         })?;
     Ok(OAuthClient {
@@ -341,12 +341,12 @@ async fn callback(listener: TcpListener, expected_state: &str) -> Result<String>
         let (status, body) = if code.is_some() {
             (
                 "200 OK",
-                "Authorization received. Return to Jmail to finish setting up your account.",
+                "Authorization received. Return to JMail to finish setting up your account.",
             )
         } else {
             (
                 "400 Bad Request",
-                "Authorization could not be completed. Return to Jmail.",
+                "Authorization could not be completed. Return to JMail.",
             )
         };
         let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());

@@ -1,6 +1,6 @@
-# Jmail
+# JMail
 
-Jmail is a keyboard-driven email client built with libcosmic. Experience the joy of using a mail client designed to fit in with your desktop.
+JMail is a keyboard-driven email client built with libcosmic. Experience the joy of using a mail client designed to fit in with your desktop.
 
 ## Run on Windows
 
@@ -55,7 +55,7 @@ folders for testing.
 | `JMAIL_SEED=1` | Seeds demo accounts and messages. |
 | `RUST_LOG=debug` | Enables verbose logging. |
 
-Jmail embeds its own Google desktop OAuth client so Gmail sign-in works out of
+JMail embeds its own Google desktop OAuth client so Gmail sign-in works out of
 the box. The environment variables or a user-supplied `google-oauth.json` can
 override it for development or a self-hosted client.
 

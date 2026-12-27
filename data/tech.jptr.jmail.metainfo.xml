@@ -3,11 +3,11 @@
   <id>tech.jptr.jmail</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
-  <name>Jmail</name>
+  <name>JMail</name>
   <summary>Fast, keyboard-driven email</summary>
   <description>
     <p>
-      Jmail is a COSMIC email client with Vim-style, Gmail-compatible keyboard
+      JMail is a COSMIC email client with Vim-style, Gmail-compatible keyboard
       shortcuts, a joined inbox, a fast local cache and a Gmail-style
       conversation view.
     </p>

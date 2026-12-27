@@ -332,3 +332,101 @@ fn display(addresses: &[Address]) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
+
+/// Fields parsed from a `mailto:` URI (RFC 6068).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Mailto {
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    pub body: String,
+}
+
+pub fn parse_mailto(uri: &str) -> Option<Mailto> {
+    let lower = uri.to_ascii_lowercase();
+    if !lower.starts_with("mailto:") {
+        return None;
+    }
+    let rest = &uri["mailto:".len()..];
+    let (recipients, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let mut mailto = Mailto::default();
+    append_addresses(&mut mailto.to, &decode_component(recipients));
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = decode_component(key).to_ascii_lowercase();
+        let value = decode_component(value);
+        match key.as_str() {
+            "to" => append_addresses(&mut mailto.to, &value),
+            "cc" => append_addresses(&mut mailto.cc, &value),
+            "bcc" => append_addresses(&mut mailto.bcc, &value),
+            "subject" => mailto.subject = value,
+            "body" => {
+                mailto.body = value.replace("\r\n", "\n").replace('\r', "\n");
+            }
+            _ => {}
+        }
+    }
+    Some(mailto)
+}
+
+fn append_addresses(target: &mut String, value: &str) {
+    let value = value.trim();
+    if value.is_empty() {
+        return;
+    }
+    if !target.is_empty() {
+        target.push_str(", ");
+    }
+    target.push_str(value);
+}
+
+fn decode_component(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                out.push((high << 4) | low);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mailto_recipients_subject_and_body() {
+        let mailto = parse_mailto(
+            "mailto:ada@example.org?cc=grace%40example.org&bcc=ops@example.org&subject=Hello%20there&body=Line%201%0D%0ALine%202",
+        )
+        .unwrap();
+        assert_eq!(mailto.to, "ada@example.org");
+        assert_eq!(mailto.cc, "grace@example.org");
+        assert_eq!(mailto.bcc, "ops@example.org");
+        assert_eq!(mailto.subject, "Hello there");
+        assert_eq!(mailto.body, "Line 1\nLine 2");
+    }
+
+    #[test]
+    fn rejects_non_mailto_uris() {
+        assert!(parse_mailto("https://example.org").is_none());
+    }
+}

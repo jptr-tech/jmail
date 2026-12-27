@@ -1,6 +1,6 @@
-# Jmail roadmap
+# JMail roadmap
 
-Jmail uses libcosmic and Iced for its desktop UI. The Rust mail engine and
+JMail uses libcosmic and Iced for its desktop UI. The Rust mail engine and
 SQLite cache live in `crates/jmail-core`, and the mock IMAP and SMTP servers
 live in `crates/jmail-mock-imap`.
 

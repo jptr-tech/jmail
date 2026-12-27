@@ -365,6 +365,12 @@ impl Application for Jmail {
         if app.accounts.is_empty() {
             app.setup = Some(Setup::new(None));
         }
+        let mailto = std::env::args()
+            .skip(1)
+            .find(|argument| argument.to_ascii_lowercase().starts_with("mailto:"));
+        let mailto_task = mailto
+            .map(|uri| app.open_mailto(&uri))
+            .unwrap_or_else(Task::none);
         let workers = Task::batch(
             app.accounts
                 .iter()
@@ -375,7 +381,7 @@ impl Application for Jmail {
         let title = app
             .core
             .main_window_id()
-            .map(|id| app.set_window_title("Jmail".into(), id))
+            .map(|id| app.set_window_title("JMail".into(), id))
             .unwrap_or_else(Task::none);
         let events = iced::Task::run(
             iced::futures::stream::unfold(events, |mut receiver| async {
@@ -392,7 +398,10 @@ impl Application for Jmail {
             }),
             |events| Action::App(Message::EngineEvents(events)),
         );
-        (app, Task::batch([workers, title, events, list]))
+        (
+            app,
+            Task::batch([workers, title, events, list, mailto_task]),
+        )
     }
 
     fn header_start(&self) -> Vec<Element<'_, Message>> {
@@ -442,7 +451,7 @@ impl Application for Jmail {
             .align_y(iced::Alignment::Center)
             .spacing(6)
             .push(branding::logo(20))
-            .push(widget::text::heading("Jmail"))
+            .push(widget::text::heading("JMail"))
             .into()]
     }
 
@@ -480,11 +489,11 @@ impl Application for Jmail {
             Page::Mail => self.mail_view(),
             Page::Settings => self.settings_view(),
             Page::Shortcuts => self.info("Keyboard shortcuts", "j / k     Next / previous conversation\nEnter / o     Open in a new window\nc     Compose\nr / a / f     Reply / reply all / forward\ne / # / s / v     Archive / trash / star / move\nShift+I / Shift+U     Read / unread\n/     Search\ng then i / t / d / a     Inbox / Sent / Drafts / All Mail\nShift+,     Settings"),
-            Page::About => self.info("Jmail", concat!("Mail for COSMIC\nVersion ", env!("CARGO_PKG_VERSION"), "\nGPL-3.0-or-later")),
+            Page::About => self.info("JMail", concat!("Mail for COSMIC\nVersion ", env!("CARGO_PKG_VERSION"), "\nGPL-3.0-or-later")),
             Page::Move => self.move_view(),
             Page::Remove(id) => widget::Column::new().spacing(12)
                 .push(widget::text::title2("Remove this account?"))
-                .push(widget::text("Jmail will remove the account and its local cache. Mail on the server will stay available."))
+                .push(widget::text("JMail will remove the account and its local cache. Mail on the server will stay available."))
                 .push(widget::Row::new().spacing(8).push(button("Cancel", Message::Settings))
                     .push(widget::button::destructive("Remove account").on_press(Message::RemoveAccount(id)))).into(),
         };
@@ -1005,7 +1014,7 @@ impl Application for Jmail {
             }
             Message::PollInterval(value) => {
                 prefs::set_u64(&self.db, prefs::POLL_INTERVAL, value);
-                self.status = "The new polling interval applies when Jmail restarts.".into();
+                self.status = "The new polling interval applies when JMail restarts.".into();
             }
         }
         Task::none()

@@ -81,7 +81,7 @@ impl Jmail {
             .title("Sync")
             .add(
                 settings::item::builder("Mail polling interval")
-                    .description("Applies after restarting Jmail.")
+                    .description("Applies after restarting JMail.")
                     .control(interval),
             )
             .add(
@@ -96,7 +96,7 @@ impl Jmail {
         let help = preference_section(frosted)
             .title("Help")
             .add(settings_link("Keyboard shortcuts", Message::Shortcuts))
-            .add(settings_link("About Jmail", Message::About));
+            .add(settings_link("About JMail", Message::About));
 
         let content = widget::Column::new()
             .width(Length::Fill)
