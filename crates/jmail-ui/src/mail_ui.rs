@@ -1052,6 +1052,55 @@ pub(super) fn primary_action(
     action_label(name, label, Control::Primary, message)
 }
 
+/// A disabled primary action with an animated spinner, used while a message is
+/// being sent or a draft is being saved.
+pub(super) fn busy_primary_action(label: &'static str) -> Element<'static, Message> {
+    let theme = theme::active();
+    let on = Color::from(theme.cosmic().accent_button.on);
+    let spinner = widget::progress_bar::indeterminate_circular()
+        .size(16.0)
+        .bar_height(2.0)
+        .bar_color(Color { a: 0.65, ..on })
+        .track_color(Color { a: 0.18, ..on });
+    let row = widget::Row::new()
+        .align_y(Alignment::Center)
+        .spacing(7)
+        .push(spinner)
+        .push(widget::text::body(label));
+    widget::button::custom(widget::container(row).padding([7, 9]))
+        .padding(0)
+        .class(theme::Button::Custom {
+            active: Box::new(|focused, theme| busy_control_style(theme, focused)),
+            hovered: Box::new(|focused, theme| busy_control_style(theme, focused)),
+            pressed: Box::new(|focused, theme| busy_control_style(theme, focused)),
+            disabled: Box::new(|theme| busy_control_style(theme, false)),
+        })
+        .on_press_maybe(None)
+        .into()
+}
+
+fn busy_control_style(theme: &Theme, focused: bool) -> widget::button::Style {
+    let mut style = widget::button::Style::default();
+    let colors = &theme.cosmic().accent_button;
+    let background = Color::from(colors.base);
+    let on = Color::from(colors.on);
+    style.background = Some(
+        Color {
+            a: background.a * 0.45,
+            ..background
+        }
+        .into(),
+    );
+    style.border_radius = 5.0.into();
+    style.text_color = Some(Color { a: 0.65, ..on }.into());
+    style.icon_color = Some(Color { a: 0.65, ..on }.into());
+    if focused {
+        style.border_color = accent(theme);
+        style.border_width = 1.0;
+    }
+    style
+}
+
 pub(super) fn labeled_action(
     name: &'static str,
     label: &'static str,

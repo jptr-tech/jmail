@@ -558,6 +558,7 @@ impl Jmail {
                 let message = Box::new(message);
                 let previous = composer.draft.clone();
                 composer.busy = Some(id);
+                composer.saving_draft = draft;
                 self.engine.send(
                     account,
                     if draft {
@@ -644,10 +645,19 @@ impl Jmail {
                     return Task::none();
                 }
             }
-            Key::Named(Named::Enter) if modifiers.control() && self.composer.is_some() => {
-                Message::Submit(false)
+            Key::Named(Named::Enter) if modifiers.control() => {
+                if self.composer.is_some() {
+                    Message::Submit(false)
+                } else {
+                    return Task::none();
+                }
             }
-            Key::Named(Named::Enter) if self.page == Page::Mail && self.composer.is_none() => {
+            Key::Named(Named::Enter)
+                if !modifiers.control()
+                    && !modifiers.shift()
+                    && self.page == Page::Mail
+                    && self.composer.is_none() =>
+            {
                 if self.selected.as_ref().is_some_and(|mail| mail.flags.draft) {
                     Message::Compose(ComposeMode::Draft)
                 } else {

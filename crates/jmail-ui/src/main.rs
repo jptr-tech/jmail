@@ -474,8 +474,15 @@ impl Application for Jmail {
             #[cfg(windows)]
             desktop_theme::changes().map(Message::DesktopThemeChanged),
             window::close_events().map(Message::WindowClosed),
-            iced::event::listen_with(|event, status, _| match (event, status) {
-                (iced::Event::Keyboard(event), iced::event::Status::Ignored) => {
+            iced::event::listen_with(|event, status, _| match event {
+                iced::Event::Keyboard(
+                    event @ keyboard::Event::KeyPressed {
+                        key: keyboard::Key::Named(keyboard::key::Named::Enter),
+                        modifiers,
+                        ..
+                    },
+                ) if modifiers.control() => Some(Message::Key(event)),
+                iced::Event::Keyboard(event) if status == iced::event::Status::Ignored => {
                     Some(Message::Key(event))
                 }
                 _ => None,
@@ -488,7 +495,7 @@ impl Application for Jmail {
             Page::Mail if self.accounts.is_empty() => setup::empty_mailbox(self.setup.is_none()),
             Page::Mail => self.mail_view(),
             Page::Settings => self.settings_view(),
-            Page::Shortcuts => self.info("Keyboard shortcuts", "j / k     Next / previous conversation\nEnter / o     Open in a new window\nc     Compose\nr / a / f     Reply / reply all / forward\ne / # / s / v     Archive / trash / star / move\nShift+I / Shift+U     Read / unread\n/     Search\ng then i / t / d / a     Inbox / Sent / Drafts / All Mail\nShift+,     Settings"),
+            Page::Shortcuts => self.info("Keyboard shortcuts", "j / k     Next / previous conversation\nEnter / o     Open in a new window\nc     Compose\nCtrl+Enter     Send (composer)\nr / a / f     Reply / reply all / forward\ne / # / s / v     Archive / trash / star / move\nShift+I / Shift+U     Read / unread\n/     Search\ng then i / t / d / a     Inbox / Sent / Drafts / All Mail\nShift+,     Settings"),
             Page::About => self.info("JMail", concat!("Mail for COSMIC\nVersion ", env!("CARGO_PKG_VERSION"), "\nGPL-3.0-or-later")),
             Page::Move => self.move_view(),
             Page::Remove(id) => widget::Column::new().spacing(12)

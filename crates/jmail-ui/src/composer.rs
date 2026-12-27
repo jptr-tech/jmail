@@ -1,4 +1,5 @@
 use cosmic::iced::{
+    keyboard,
     widget::{pick_list, text_editor},
     Alignment, Length,
 };
@@ -43,6 +44,7 @@ pub struct Composer {
     pub attachments: Vec<OutgoingAttachment>,
     pub draft: Option<DraftRef>,
     pub busy: Option<u64>,
+    pub saving_draft: bool,
     pub preview: bool,
     preview_items: Vec<widget::markdown::Item>,
     pub active_recipient: Option<usize>,
@@ -123,6 +125,7 @@ impl Composer {
             attachments: Vec::new(),
             draft,
             busy: None,
+            saving_draft: false,
             preview: false,
             preview_items: Vec::new(),
             active_recipient: None,
@@ -251,12 +254,29 @@ impl Composer {
         if self.preview {
             form = form.push(markdown(&self.preview_items, true));
         } else {
-            form = form.push(
-                text_editor::TextEditor::new(&self.content)
-                    .placeholder("Write your message in Markdown")
-                    .height(Length::Fixed(210.0))
-                    .on_action(Message::EditBody),
-            );
+            let mut editor = text_editor::TextEditor::new(&self.content)
+                .placeholder("Write your message in Markdown")
+                .height(Length::Fixed(210.0));
+            if self.busy.is_none() {
+                editor = editor
+                    .key_binding(|press| {
+                        let control = press.modifiers.control();
+                        let enter = matches!(
+                            press.key.as_ref(),
+                            keyboard::Key::Named(keyboard::key::Named::Enter)
+                        ) || matches!(
+                            press.modified_key.as_ref(),
+                            keyboard::Key::Named(keyboard::key::Named::Enter)
+                        );
+                        if control && enter {
+                            Some(text_editor::Binding::Custom(Message::Submit(false)))
+                        } else {
+                            text_editor::Binding::from_key_press(press)
+                        }
+                    })
+                    .on_action(Message::EditBody);
+            }
+            form = form.push(editor);
         }
         for (index, attachment) in self.attachments.iter().enumerate() {
             form = form.push(
@@ -272,7 +292,15 @@ impl Composer {
             );
         }
         let controls = if self.busy.is_some() {
-            widget::Row::new().push(widget::text("Working…"))
+            let label = if self.saving_draft {
+                "Saving…"
+            } else {
+                "Sending…"
+            };
+            widget::Row::new()
+                .align_y(Alignment::Center)
+                .spacing(6)
+                .push(crate::mail_ui::busy_primary_action(label))
         } else {
             let controls = widget::Row::new()
                 .align_y(Alignment::Center)
