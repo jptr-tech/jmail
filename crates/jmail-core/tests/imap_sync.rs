@@ -276,6 +276,15 @@ async fn background_prefetch_warms_inbox_bodies() {
         .into_iter()
         .find(|folder| folder.special_use == SpecialUse::Inbox)
         .unwrap();
+    // The visible Inbox window is warmed before the initial sync finishes so
+    // opening recent mail does not wait behind the other folders.
+    assert!(
+        db.messages_in_folder(inbox.id, 100)
+            .unwrap()
+            .iter()
+            .all(|message| db.body_loaded(message.id).unwrap()),
+        "startup should warm the first Inbox screen before SyncFinished"
+    );
 
     // Prefetch starts as soon as the initial sync enters IDLE; the whole
     // 5-message Inbox fits in the first batch.
@@ -1104,8 +1113,10 @@ async fn engine_extracts_attachment_metadata() {
         .into_iter()
         .find(|m| m.subject == "Quarterly report")
         .unwrap();
-    assert!(!report.has_attachments, "attachments are only known after the body fetch");
 
+    // The Inbox may already have been warmed by startup prefetch; explicitly
+    // requesting the body is then a fast no-op, and newly arrived mail still
+    // goes through the on-demand path.
     engine.send(
         account,
         SyncCommand::FetchBodies {

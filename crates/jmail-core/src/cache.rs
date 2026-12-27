@@ -1157,7 +1157,7 @@ impl Db {
     pub fn message_body(&self, id: MessageId) -> Result<Option<MessageBody>> {
         let conn = self.lock()?;
         conn.query_row(
-            "SELECT body_text, body_html FROM messages WHERE id = ?1",
+            "SELECT body_text, body_html FROM messages WHERE id = ?1 AND body_loaded = 1",
             params![id.0],
             |row| {
                 Ok(MessageBody {
@@ -2073,10 +2073,15 @@ mod tests {
         let mut inbox = db.unified_inbox(1).unwrap();
         let message = inbox.remove(0);
         assert!(!db.body_loaded(message.id).unwrap());
+        assert!(
+            db.message_body(message.id).unwrap().is_none(),
+            "an unloaded body must not look like an empty readable body"
+        );
         // A body with neither text nor HTML (e.g. attachment-only) still counts
         // as loaded, so it is not re-fetched forever.
         db.set_body(message.id, None, None, "").unwrap();
         assert!(db.body_loaded(message.id).unwrap());
+        assert!(db.message_body(message.id).unwrap().is_some());
     }
 
     #[test]

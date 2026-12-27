@@ -1053,4 +1053,70 @@ mod tests {
         assert!(view.has_quotes());
         assert!(matches!(view.blocks.iter().last(), Some(Block::Quote(_))));
     }
+
+    #[test]
+    fn parses_full_html_document_with_conditional_comments() {
+        let html = r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"
+            "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+            <html xmlns="http://www.w3.org/1999/xhtml">
+            <head>
+            <!--[if gte mso 9]><xml><o:PixelsPerInch>96</o:PixelsPerInch></xml><![endif]-->
+            <title>Email Template</title>
+            <style>body { display: block !important; }</style>
+            </head>
+            <body class="body" style="padding:0 !important; display:block !important;">
+              <center><table><tr><td>
+                <p><a href="https://click.redditmail.com/very/long/tracking/link">
+                  <span>Take part in Reddit research</span></a></p>
+                <p>Thanks for your time!</p>
+              </td></tr></table></center>
+            </body></html>"#;
+        let view = parse_html(html);
+        assert!(view.has_content());
+        assert!(view.blocks.iter().any(|block| matches!(
+            block,
+            Block::Paragraph(inlines)
+                if text_of(inlines).contains("Take part in Reddit research")
+        )));
+        assert!(view.blocks.iter().any(|block| matches!(
+            block,
+            Block::Paragraph(inlines) if text_of(inlines).contains("Thanks for your time!")
+        )));
+    }
+
+    #[test]
+    fn parses_table_fragment_without_html_or_body_wrapper() {
+        let html = r#"<table style="width:100% !important;"><tbody><tr><td>
+            <div style="padding:12px">To: you@example.com</div>
+            <table><tr><td class="header">
+              <a href="https://click.email.example.com/track">Today's Headlines</a>
+            </td></tr></table>
+            <table><tr><td class="text">
+              <p class="headline"><a href="https://click.email.example.com/story">
+                Democrats are taking control of Congress
+              </a></p>
+              <p class="copy">A short summary of the story.</p>
+            </td></tr></table>
+        </td></tr></tbody></table>"#;
+        let view = parse_html(html);
+        assert!(view.has_content());
+        let visible = view
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Paragraph(inlines) | Block::Heading { content: inlines, .. } => {
+                    Some(text_of(inlines))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(visible.contains("Today's Headlines"), "{visible}");
+        assert!(
+            visible.contains("Democrats are taking control of Congress"),
+            "{visible}"
+        );
+        assert!(visible.contains("A short summary of the story."), "{visible}");
+        assert!(!visible.contains("click.email.example.com"), "{visible}");
+    }
 }

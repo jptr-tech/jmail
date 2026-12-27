@@ -1,8 +1,7 @@
 //! Background sync: one task per account keeps the cache in step with the
 //! server via IMAP IDLE plus a periodic poll.
 
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -328,6 +327,7 @@ async fn run_session(
     let credential = credentials::for_account(db, &account_row).await?;
     let mut session = ImapSession::connect(settings.clone(), credential, &trust).await?;
     let supports_move = session.supports_move();
+    let startup = tokio::time::Instant::now();
     tracing::info!(
         account = account.0,
         email = %account_row.email,
@@ -335,11 +335,16 @@ async fn run_session(
         "connected; syncing folders"
     );
 
-    // 1. Folders + 2. initial header sync for every folder.
-    let (mut folder_ids, mut inbox_path) = sync_all_folders(db, &mut session, account, events).await?;
+    // 1. Folders + 2. initial header sync for every folder. Inbox headers and
+    // the first screen of bodies are warmed first, and queued body requests
+    // are served between folders instead of waiting for the whole pass.
+    let mut deferred = VecDeque::new();
+    let (mut folder_ids, mut inbox_path) =
+        sync_all_folders(db, &mut session, account, commands, &mut deferred, events).await?;
     tracing::info!(
         account = account.0,
         folders = folder_ids.len(),
+        elapsed_ms = startup.elapsed().as_millis() as u64,
         "initial sync complete; entering IDLE"
     );
 
@@ -377,7 +382,9 @@ async fn run_session(
             .filter(|op| op.next_attempt > now_secs)
             .map(|op| (op.next_attempt - now_secs) as u64)
             .min();
-        let got_command = if first_idle {
+        let got_command = if let Some(command) = deferred.pop_front() {
+            Some(command)
+        } else if first_idle {
             // Mail that arrived between the initial sync and the IDLE
             // subscription would be missed until the next poll, so resync once
             // right after entering IDLE.
@@ -391,6 +398,10 @@ async fn run_session(
                 let (wait, _stop) = handle.wait_with_timeout(Duration::from_secs(29 * 60));
                 tokio::pin!(wait);
                 tokio::select! {
+                    // A clicked message's body request must win over timer-based
+                    // prefetch and polling.
+                    biased;
+                    command = commands.recv() => break command,
                     result = &mut wait => {
                         match result {
                             // Server keepalive, EXISTS/EXPUNGE, or idle timeout.
@@ -398,7 +409,6 @@ async fn run_session(
                             Err(error) => return Err(protocol(error)),
                         }
                     }
-                    command = commands.recv() => break command,
                     response = unsolicited.recv() => {
                         if matches!(
                             response,
@@ -441,6 +451,27 @@ async fn run_session(
         }
 
         if prefetch_now {
+            // A request that arrived between leaving IDLE and starting the
+            // prefetch batch should still be served before generic prefetch.
+            let mut queued = false;
+            while let Ok(command) = commands.try_recv() {
+                queued = true;
+                match command {
+                    SyncCommand::FetchBodies { messages } => {
+                        if let Err(error) =
+                            apply_fetch_bodies(db, &mut conn, account, messages, events).await
+                        {
+                            tracing::warn!(account = account.0, %error, "could not fetch requested bodies");
+                        }
+                    }
+                    other => deferred.push_back(other),
+                }
+            }
+            if queued {
+                next_prefetch = tokio::time::Instant::now() + PREFETCH_COOLDOWN;
+                session = Some(conn);
+                continue;
+            }
             // Let queued user actions go first, but only when one is actually
             // due: a failed op sitting in retry backoff must not starve prefetch.
             let op_now = OffsetDateTime::now_utc().unix_timestamp();
@@ -491,7 +522,9 @@ async fn run_session(
                 events.send(Event::SyncStarted { account }).ok();
                 db.clear_account_messages(account)?;
                 db.reset_folder_sync_state(account)?;
-                let (ids, inbox) = sync_all_folders(db, &mut conn, account, events).await?;
+                let (ids, inbox) =
+                    sync_all_folders(db, &mut conn, account, commands, &mut deferred, events)
+                        .await?;
                 folder_ids = ids;
                 if let Some(path) = inbox {
                     inbox_path = path;
@@ -724,6 +757,8 @@ async fn sync_all_folders(
     db: &Db,
     session: &mut ImapSession,
     account: AccountId,
+    commands: &mut mpsc::UnboundedReceiver<SyncCommand>,
+    deferred: &mut VecDeque<SyncCommand>,
     events: &mpsc::UnboundedSender<Event>,
 ) -> Result<(HashMap<String, crate::folder::FolderId>, Option<String>)> {
     let server_folders = session.list_folders().await?;
@@ -773,33 +808,98 @@ async fn sync_all_folders(
         }
     }
 
-    for server_folder in &server_folders {
-        let Some(folder_id) = folder_ids.get(&server_folder.path) else {
+    // Make the Inbox usable first; archived and other folders can follow.
+    let mut ordered: Vec<_> = server_folders.iter().collect();
+    ordered.sort_by_key(|folder| folder.special_use != SpecialUse::Inbox);
+    for server_folder in ordered {
+        drain_startup_commands(db, session, account, commands, deferred, events).await?;
+        let Some(folder_id) = folder_ids.get(&server_folder.path).copied() else {
             continue;
         };
-        if let Err(error) =
-            sync_folder_inner(db, session, account, *folder_id, &server_folder.path, 0, false).await
-        {
-            // One bad mailbox (e.g. a race with a server-side deletion) should
-            // not abort the whole account's first sync.
-            tracing::warn!(
-                account = account.0,
-                folder = %server_folder.path,
-                %error,
-                "skipping folder after sync error"
-            );
+        let synced =
+            match sync_folder_inner(db, session, account, folder_id, &server_folder.path, 0, false)
+                .await
+            {
+                Ok(()) => true,
+                Err(error) => {
+                    // One bad mailbox (e.g. a race with a server-side deletion)
+                    // should not abort the whole account's first sync.
+                    tracing::warn!(
+                        account = account.0,
+                        folder = %server_folder.path,
+                        %error,
+                        "skipping folder after sync error"
+                    );
+                    false
+                }
+            };
+        if !synced {
             continue;
+        }
+        if server_folder.special_use == SpecialUse::Inbox {
+            db.rethread_account(account)?;
+            events
+                .send(Event::MessagesChanged {
+                    account,
+                    folder: folder_id,
+                })
+                .ok();
+            // Warm the visible first screen of the Inbox before touching the
+            // rest of the account's folders.
+            let batch = db
+                .messages_missing_bodies(folder_id, PREFETCH_SCAN)
+                .unwrap_or_default();
+            let count = batch.len().min(PREFETCH_CHUNK);
+            if count > 0 {
+                let chunk = batch[..count].to_vec();
+                if let Err(error) =
+                    apply_fetch_bodies(db, session, account, chunk, events).await
+                {
+                    tracing::warn!(account = account.0, %error, "inbox body prefetch failed");
+                }
+            }
+            drain_startup_commands(db, session, account, commands, deferred, events).await?;
         }
         events
             .send(Event::MessagesChanged {
                 account,
-                folder: *folder_id,
+                folder: folder_id,
             })
             .ok();
     }
     db.rethread_account(account)?;
     events.send(Event::SyncFinished { account }).ok();
     Ok((folder_ids, inbox_path))
+}
+
+/// Handle urgent user commands that arrive while the initial folder pass is
+/// still running. Body requests are served immediately; other commands are
+/// put back for the normal IDLE loop.
+async fn drain_startup_commands(
+    db: &Db,
+    session: &mut ImapSession,
+    account: AccountId,
+    commands: &mut mpsc::UnboundedReceiver<SyncCommand>,
+    deferred: &mut VecDeque<SyncCommand>,
+    events: &mpsc::UnboundedSender<Event>,
+) -> Result<()> {
+    while let Ok(command) = commands.try_recv() {
+        match command {
+            SyncCommand::FetchBodies { messages } => {
+                if let Err(error) =
+                    apply_fetch_bodies(db, session, account, messages, events).await
+                {
+                    tracing::warn!(
+                        account = account.0,
+                        %error,
+                        "could not fetch requested message bodies during startup"
+                    );
+                }
+            }
+            other => deferred.push_back(other),
+        }
+    }
+    Ok(())
 }
 
 /// Fetch new headers for a folder and write them to the cache.

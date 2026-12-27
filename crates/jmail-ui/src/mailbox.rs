@@ -324,12 +324,21 @@ impl Jmail {
                     }
                 }
                 Event::BodyLoaded { message, .. } => {
-                    if self.conversation.iter().any(|mail| mail.id == message)
+                    let affects_selected = self.conversation.iter().any(|mail| mail.id == message)
                         || self
                             .detached
                             .values()
                             .any(|thread| thread.messages.iter().any(|mail| mail.id == message))
-                    {
+                        || self
+                            .selected
+                            .as_ref()
+                            .is_some_and(|selected| {
+                                self.db.get_message(message).ok().flatten().is_some_and(|mail| {
+                                    mail.account_id == selected.account_id
+                                        && mail.thread_id == selected.thread_id
+                                })
+                            });
+                    if affects_selected {
                         if let Some(body) = self.db.message_body(message).ok().flatten() {
                             self.bodies.insert(message, body.reading_view());
                         }
