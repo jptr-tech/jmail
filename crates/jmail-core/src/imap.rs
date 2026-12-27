@@ -732,7 +732,10 @@ async fn authenticate(
             tracing::debug!(user = username, "authenticated with IMAP server");
             Ok(session)
         }
-        Ok(Err((_error, _client))) => Err(Error::Authentication(0)),
+        Ok(Err((error, _client))) => {
+            tracing::warn!(user = username, %error, "IMAP authentication failed");
+            Err(Error::Authentication(0))
+        }
         Err(_) => Err(Error::Network(format!(
             "timed out authenticating {username}; the server did not respond"
         ))),

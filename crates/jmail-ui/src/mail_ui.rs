@@ -13,6 +13,7 @@ use jmail_core::{
 use crate::composer::ComposeMode;
 use crate::mail_scroller::{MessageScroller, MESSAGE_ROW_HEIGHT, OVERSCAN_ROWS};
 use crate::mailbox::{is_previewable, subject};
+use crate::selectable_rich_text::SelectableRichText;
 use crate::{input, Jmail, Message};
 
 #[derive(Clone, Copy)]
@@ -382,7 +383,7 @@ impl Jmail {
                     details = details.push(quote_action(mail.id, show_quotes));
                 }
             } else {
-                details = details.push(widget::text::body(if mail.snippet.is_empty() {
+                details = details.push(widget::selectable_text::body(if mail.snippet.is_empty() {
                     "Loading message…".to_owned()
                 } else {
                     mail.snippet.clone()
@@ -662,7 +663,7 @@ fn message_view(view: &MessageView, readable: bool, show_quotes: bool) -> Elemen
     let base_size = if readable { 16.0 } else { 14.0 };
     let link_color = accent(&theme::active());
     if view.blocks.is_empty() {
-        return widget::text::body("No readable content.").into();
+        return widget::selectable_text::body("No readable content.").into();
     }
     render_blocks(&view.blocks, base_size, link_color, show_quotes)
 }
@@ -754,7 +755,7 @@ fn rich_body(
     if spans.is_empty() {
         return widget::Space::new().width(Length::Fill).into();
     }
-    cosmic::iced::widget::rich_text(spans)
+    SelectableRichText::new(spans)
         .size(size)
         .width(Length::Fill)
         .on_link_click(Message::OpenLink)
@@ -834,12 +835,15 @@ fn styled_span(
     span
 }
 
+pub(super) const READER_SCROLL_ID: &str = "jmail-reader-scroll";
+
 fn reader_scroll<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let page = widget::container(content)
         .width(Length::Fill)
         .max_width(780);
     widget::scrollable(widget::container(page).center_x(Length::Fill).padding(24))
         .height(Length::Fill)
+        .id(iced::id::Id::new(READER_SCROLL_ID))
         .into()
 }
 

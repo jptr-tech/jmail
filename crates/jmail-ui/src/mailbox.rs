@@ -135,10 +135,49 @@ impl Jmail {
         let Some(mail) = self.db.get_message(id).ok().flatten() else {
             return Task::none();
         };
+        let mut fresh_inline = false;
+        if let Some(composer) = self.composer.take() {
+            if composer_matches_mail(&composer, &mail) {
+                self.composer = Some(composer);
+            } else {
+                match composer.mode {
+                    ComposeMode::Reply | ComposeMode::ReplyAll | ComposeMode::Forward => {
+                        if let Some(busy) = composer.busy {
+                            fresh_inline = true;
+                            self.background_composers.insert(busy, composer);
+                        } else if let Some(target) = &composer.target {
+                            // Keep unsent inline replies attached to their own
+                            // conversation; don't drag them onto the next mail.
+                            if !composer.content.text().trim().is_empty() {
+                                self.draft_composers.insert(
+                                    (target.account_id, target.thread_id.clone()),
+                                    composer,
+                                );
+                            }
+                        }
+                    }
+                    ComposeMode::New | ComposeMode::Draft => {
+                        if let Some(busy) = composer.busy {
+                            self.background_composers.insert(busy, composer);
+                        } else {
+                            self.composer = Some(composer);
+                        }
+                    }
+                }
+            }
+        }
         self.page = Page::Mail;
         self.focus_reading = true;
         self.selected = Some(mail.clone());
         self.reload_conversation();
+        if self.composer.is_none() {
+            if let Some(composer) = self
+                .draft_composers
+                .remove(&(mail.account_id, mail.thread_id.clone()))
+            {
+                self.composer = Some(composer);
+            }
+        }
         self.collapsed.clear();
         self.collapsed
             .extend(self.conversation.iter().rev().skip(1).map(|mail| mail.id));
@@ -154,14 +193,19 @@ impl Jmail {
                 SyncCommand::FetchBodies { messages: pending },
             );
         }
-        if self
+        let mut task = if self
             .list
             .iter()
             .any(|row| row.message.id == id && row.unread > 0)
         {
-            return self.queue_change(None, Some((Flags::SEEN, true)));
+            self.queue_change(None, Some((Flags::SEEN, true)))
+        } else {
+            Task::none()
+        };
+        if fresh_inline && self.composer.is_none() && !mail.flags.draft {
+            task = Task::batch([task, self.compose(ComposeMode::Reply)]);
         }
-        Task::none()
+        task
     }
 
     fn reload_conversation(&mut self) {
@@ -308,6 +352,7 @@ impl Jmail {
         let mut conversation = false;
         let mut contact_history = false;
         let mut updated_accounts = HashSet::new();
+        let mut scroll_after_send = false;
         let mut tasks = Vec::new();
         for event in events {
             match event {
@@ -392,15 +437,21 @@ impl Jmail {
                 Event::SendResult { id, ref error, .. }
                 | Event::DraftSaved { id, ref error, .. } => {
                     let is_draft = matches!(event, Event::DraftSaved { .. });
+                    let mut handled_active = false;
                     if let Some(composer) = self
                         .composer
                         .as_mut()
                         .filter(|composer| composer.busy == Some(id))
                     {
+                        handled_active = true;
                         if let Some(error) = error {
                             self.status.clone_from(error);
                             composer.busy = None;
                         } else {
+                            let inline = matches!(
+                                composer.mode,
+                                ComposeMode::Reply | ComposeMode::ReplyAll | ComposeMode::Forward
+                            );
                             self.composer = None;
                             self.status = if is_draft {
                                 "Draft saved."
@@ -408,6 +459,32 @@ impl Jmail {
                                 "Message sent."
                             }
                             .into();
+                            if !is_draft && inline {
+                                scroll_after_send = true;
+                            }
+                        }
+                    }
+                    if !handled_active {
+                        if let Some(mut composer) = self.background_composers.remove(&id) {
+                            if let Some(error) = error {
+                                self.status.clone_from(error);
+                                composer.busy = None;
+                                if self.composer.is_none() {
+                                    self.composer = Some(composer);
+                                } else if let Some(target) = &composer.target {
+                                    self.draft_composers.insert(
+                                        (target.account_id, target.thread_id.clone()),
+                                        composer,
+                                    );
+                                }
+                            } else {
+                                self.status = if is_draft {
+                                    "Draft saved."
+                                } else {
+                                    "Message sent."
+                                }
+                                .into();
+                            }
                         }
                     }
                 }
@@ -435,6 +512,9 @@ impl Jmail {
             self.reload_conversation();
         } else if !updated_accounts.is_empty() {
             self.cache_reader_content();
+        }
+        if scroll_after_send {
+            tasks.push(scroll_reader_to_bottom());
         }
         if contact_history {
             self.contacts.history = ContactIndex::load_history(&self.db).unwrap_or_default();
@@ -539,20 +619,25 @@ impl Jmail {
         Task::none()
     }
 
-    pub(super) fn submit(&mut self, draft: bool) {
+    pub(super) fn submit(&mut self, draft: bool) -> bool {
         let Some(composer) = &mut self.composer else {
-            return;
+            return false;
         };
         if composer.busy.is_some() {
-            return;
+            return false;
         }
         let account = composer.account.id;
         if !self.engine.is_running(account) {
             self.status = "This account is not connected.".into();
-            return;
+            return false;
         }
         match composer.outgoing(draft) {
             Ok(message) => {
+                let inline_send = !draft
+                    && matches!(
+                        composer.mode,
+                        ComposeMode::Reply | ComposeMode::ReplyAll | ComposeMode::Forward
+                    );
                 self.serial += 1;
                 let id = self.serial;
                 let message = Box::new(message);
@@ -575,8 +660,12 @@ impl Jmail {
                         }
                     },
                 );
+                inline_send
             }
-            Err(error) => self.status = error.to_string(),
+            Err(error) => {
+                self.status = error.to_string();
+                false
+            }
         }
     }
 
@@ -841,6 +930,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn selecting_another_thread_parks_a_sending_composer_and_opens_fresh_one() {
+        let db = Db::open_in_memory().unwrap();
+        db.seed_demo().unwrap();
+        let (mut app, _startup) = Jmail::init(Core::default(), db.clone());
+        app.list = db.threads(ThreadFilter::Unified, LIMIT).unwrap();
+        let first = app.list[0].message.clone();
+        let second = app.list[1].message.clone();
+        assert_ne!(first.thread_id, second.thread_id);
+        let _ = app.update(Message::Select(first.id));
+        let _ = app.update(Message::Compose(ComposeMode::Reply));
+        let busy_id = 99;
+        app.composer.as_mut().unwrap().busy = Some(busy_id);
+
+        let _ = app.update(Message::Select(second.id));
+        assert!(app.background_composers.contains_key(&busy_id));
+        let fresh = app.composer.as_ref().expect("fresh inline composer");
+        assert_eq!(fresh.mode, ComposeMode::Reply);
+        assert_eq!(
+            fresh.target.as_ref().unwrap().thread_id,
+            second.thread_id
+        );
+        assert_eq!(fresh.busy, None);
+    }
+
+    #[tokio::test]
     async fn changing_search_discards_an_in_flight_inbox_result() {
         let db = Db::open_in_memory().unwrap();
         db.seed_demo().unwrap();
@@ -860,6 +974,16 @@ mod tests {
         assert!(!app.list_loading);
         assert!(app.list.is_empty());
     }
+}
+
+fn composer_matches_mail(composer: &Composer, mail: &Mail) -> bool {
+    matches!(
+        composer.mode,
+        ComposeMode::Reply | ComposeMode::ReplyAll | ComposeMode::Forward
+    ) && composer
+        .target
+        .as_ref()
+        .is_some_and(|target| target.account_id == mail.account_id && target.thread_id == mail.thread_id)
 }
 
 pub(super) fn subject(mail: &Mail) -> &str {

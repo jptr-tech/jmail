@@ -10,6 +10,7 @@ mod mail_scroller;
 mod mail_ui;
 mod mailbox;
 mod prefs;
+mod selectable_rich_text;
 mod setup;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -245,6 +246,8 @@ struct Jmail {
     detached: HashMap<window::Id, DetachedThread>,
     syncing: HashSet<AccountId>,
     composer: Option<Composer>,
+    background_composers: HashMap<u64, Composer>,
+    draft_composers: HashMap<(AccountId, String), Composer>,
     contacts: ContactIndex,
     contact_refresh: Option<Instant>,
     setup: Option<Setup>,
@@ -336,6 +339,8 @@ impl Application for Jmail {
             detached: HashMap::new(),
             syncing: HashSet::new(),
             composer: None,
+            background_composers: HashMap::new(),
+            draft_composers: HashMap::new(),
             contacts: ContactIndex::default(),
             contact_refresh: None,
             setup: None,
@@ -983,7 +988,7 @@ impl Application for Jmail {
                         && (!composer.content.text().trim().is_empty()
                             || !composer.subject.trim().is_empty())
                     {
-                        self.submit(true);
+                        let _ = self.submit(true);
                     } else {
                         self.composer = None;
                     }
@@ -994,7 +999,11 @@ impl Application for Jmail {
                     self.composer = None;
                 }
             }
-            Message::Submit(draft) => self.submit(draft),
+            Message::Submit(draft) => {
+                if self.submit(draft) {
+                    return scroll_reader_to_bottom();
+                }
+            }
             Message::Readable(value) => {
                 self.readable = value;
                 prefs::set_bool(&self.db, prefs::READABLE_COLORS, value);
@@ -1033,6 +1042,17 @@ fn action<T: Send + 'static>(
     then: impl Fn(T) -> Message + Send + 'static,
 ) -> Task<Message> {
     iced::Task::perform(work, move |result| Action::App(then(result)))
+}
+
+fn scroll_reader_to_bottom() -> Task<Message> {
+    iced::widget::scrollable::snap_to::<Message>(
+        iced::id::Id::new(mail_ui::READER_SCROLL_ID),
+        iced::widget::scrollable::RelativeOffset {
+            x: Some(0.0),
+            y: Some(1.0),
+        },
+    )
+    .map(Action::App)
 }
 
 fn button<'a>(

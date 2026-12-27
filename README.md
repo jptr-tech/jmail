@@ -52,12 +52,14 @@ folders for testing.
 | `JMAIL_DEV_PLAINTEXT=1` | Stores mock passwords in the local database for development and tests without an OS credential store. OAuth tokens still use the credential store. |
 | `JMAIL_GOOGLE_CLIENT_ID` / `JMAIL_GOOGLE_CLIENT_SECRET` | OAuth client used for Google sign-in. Overrides the built-in client and the user-supplied JSON file. |
 | `JMAIL_GOOGLE_OAUTH_JSON` | Path to a Google desktop OAuth client JSON. Overrides the built-in client; defaults to `$XDG_CONFIG_HOME/jmail/google-oauth.json` (or `~/.config/jmail/google-oauth.json`). |
+| `JMAIL_MICROSOFT_CLIENT_ID` | OAuth client used for Microsoft sign-in. Overrides the built-in public client. |
 | `JMAIL_SEED=1` | Seeds demo accounts and messages. |
 | `RUST_LOG=debug` | Enables verbose logging. |
 
-JMail embeds its own Google desktop OAuth client so Gmail sign-in works out of
-the box. The environment variables or a user-supplied `google-oauth.json` can
-override it for development or a self-hosted client.
+JMail embeds its own Google desktop OAuth client and Microsoft public client
+so Gmail and Microsoft sign-in work out of the box. The environment variables
+or a user-supplied `google-oauth.json` can override them for development or a
+self-hosted client.
 
 Run the workspace tests with `cargo test --locked --workspace`. Set
 `JMAIL_DEV_PLAINTEXT=1` for the mock tests in a headless session.

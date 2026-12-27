@@ -25,7 +25,7 @@ impl std::fmt::Display for FromAddress<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeMode {
     New,
     Reply,

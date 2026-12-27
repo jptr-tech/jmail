@@ -110,9 +110,19 @@ fn embedded_google_oauth_client() -> OAuthClient {
         .expect("embedded Google OAuth client is invalid")
 }
 
+/// Jmail's registered Microsoft public client (desktop app, no secret).
+const EMBEDDED_MICROSOFT_CLIENT_ID: &str = "a2cc2c8a-3e78-4e80-af8e-18985929a936";
+
+fn embedded_microsoft_oauth_client() -> OAuthClient {
+    OAuthClient {
+        id: EMBEDDED_MICROSOFT_CLIENT_ID.to_owned(),
+        secret: None,
+    }
+}
+
 /// Resolve the OAuth client, preferring explicit environment variables, then a
 /// user-supplied Google desktop client JSON, then values compiled into the
-/// binary at build time, and finally Jmail's embedded Google client.
+/// binary at build time, and finally the embedded Google and Microsoft clients.
 fn oauth_client(provider: Provider, client_env: &str) -> Result<OAuthClient> {
     if let Some(id) = std::env::var(client_env)
         .ok()
@@ -148,18 +158,16 @@ fn oauth_client(provider: Provider, client_env: &str) -> Result<OAuthClient> {
         return Ok(embedded_google_oauth_client());
     }
 
-    let id = option_env!("JMAIL_MICROSOFT_CLIENT_ID")
+    if let Some(id) = option_env!("JMAIL_MICROSOFT_CLIENT_ID")
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            Error::Config(format!(
-                "Set {client_env} to JMail's registered desktop OAuth client ID."
-            ))
-        })?;
-    Ok(OAuthClient {
-        id: id.to_owned(),
-        secret: None,
-    })
+    {
+        return Ok(OAuthClient {
+            id: id.to_owned(),
+            secret: None,
+        });
+    }
+    Ok(embedded_microsoft_oauth_client())
 }
 
 /// Places a Google OAuth client JSON is looked for, in priority order.
@@ -439,5 +447,12 @@ mod tests {
         let client = embedded_google_oauth_client();
         assert!(client.id.ends_with(".apps.googleusercontent.com"));
         assert!(client.secret.as_deref().is_some_and(|secret| !secret.is_empty()));
+    }
+
+    #[test]
+    fn embedded_microsoft_oauth_client_is_valid() {
+        let client = embedded_microsoft_oauth_client();
+        assert_eq!(client.id, "a2cc2c8a-3e78-4e80-af8e-18985929a936");
+        assert!(client.secret.is_none());
     }
 }
