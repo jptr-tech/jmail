@@ -1,5 +1,7 @@
 # JMail
 
+![Jmail](./data/screenshot.png)
+
 JMail is a keyboard-driven email client built with libcosmic. Experience the joy of using a mail client designed to fit in with your desktop.
 
 ## Run on Windows
@@ -14,19 +16,12 @@ make run
 ## Run on Linux
 
 ~~~sh
-make run
-# Or install a native build under ~/.local:
-make install
+make run # Run
+make install # Install
 # Or build and install the Flatpak:
 make flatpak
 flatpak run tech.jptr.jmail
 ~~~
-
-A local Linux build needs the X11/Wayland development libraries and
-libxkbcommon. The Flatpak uses the Freedesktop runtime with the COSMIC BaseApp,
-prepares its locked Cargo dependencies with `make flatpak-sources`, and then
-builds offline in the SDK. Recipient suggestions from GNOME address books are
-supported on Linux when Evolution Data Server is running.
 
 ## Develop with a mock mailbox
 
