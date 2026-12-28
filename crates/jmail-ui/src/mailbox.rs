@@ -557,8 +557,13 @@ impl Jmail {
             }
             composer.subject = mailto.subject;
             if !mailto.body.is_empty() {
-                composer.content =
+                let mut content =
                     cosmic::iced::widget::text_editor::Content::with_text(&mailto.body);
+                content.move_to(cosmic::iced::widget::text_editor::Cursor {
+                    position: cosmic::iced::widget::text_editor::Position { line: 0, column: 0 },
+                    selection: None,
+                });
+                composer.content = content;
             }
         }
         task
@@ -604,14 +609,17 @@ impl Jmail {
         self.composer = Some(Composer::new(&self.db, account, mode, target, &own));
         self.contacts.history = ContactIndex::load_history(&self.db).unwrap_or_default();
         self.page = Page::Mail;
-        let mut task = if matches!(
-            mode,
-            ComposeMode::Reply | ComposeMode::ReplyAll | ComposeMode::Forward
-        ) {
-            scroll_reader_to_composer()
-        } else {
-            Task::none()
-        };
+        let mut task = Task::batch([
+            focus_composer_editor(),
+            if matches!(
+                mode,
+                ComposeMode::Reply | ComposeMode::ReplyAll | ComposeMode::Forward
+            ) {
+                scroll_reader_to_composer()
+            } else {
+                Task::none()
+            },
+        ]);
         if self
             .contact_refresh
             .is_none_or(|when| when.elapsed() > Duration::from_secs(120))

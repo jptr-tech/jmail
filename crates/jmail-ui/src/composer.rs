@@ -25,6 +25,8 @@ impl std::fmt::Display for FromAddress<'_> {
     }
 }
 
+pub const BODY_EDITOR_ID: &str = "jmail-composer-body";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeMode {
     New,
@@ -115,13 +117,18 @@ impl Composer {
                 ComposeMode::New => {}
             }
         }
+        let mut content = text_editor::Content::with_text(&body);
+        content.move_to(text_editor::Cursor {
+            position: text_editor::Position { line: 0, column: 0 },
+            selection: None,
+        });
         Self {
             account,
             mode,
             target,
             recipients,
             subject,
-            content: text_editor::Content::with_text(&body),
+            content,
             attachments: Vec::new(),
             draft,
             busy: None,
@@ -255,6 +262,7 @@ impl Composer {
             form = form.push(markdown(&self.preview_items, true));
         } else {
             let mut editor = text_editor::TextEditor::new(&self.content)
+                .id(cosmic::iced::id::Id::new(BODY_EDITOR_ID))
                 .placeholder("Write your message in Markdown")
                 .height(Length::Fixed(210.0));
             if self.busy.is_none() {

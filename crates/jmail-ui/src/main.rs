@@ -1106,6 +1106,13 @@ impl Operation<()> for ScrollToComposer {
     }
 }
 
+fn focus_composer_editor() -> Task<Message> {
+    iced::widget::operation::focus::<Message>(
+        iced::id::Id::new(crate::composer::BODY_EDITOR_ID),
+    )
+    .map(Action::App)
+}
+
 fn scroll_reader_to_composer() -> Task<Message> {
     iced::advanced::widget::operate(ScrollToComposer {
         scroller: iced::id::Id::new(mail_ui::READER_SCROLL_ID),
@@ -1262,7 +1269,13 @@ mod scroll_tests {
         app.narrow = false;
         let _ = app.update(Message::Select(first));
         let _ = app.update(Message::Compose(ComposeMode::Reply));
-        assert!(app.composer.is_some());
+        let composer = app.composer.as_ref().expect("reply composer");
+        let cursor = composer.content.cursor();
+        assert_eq!(
+            cursor.position,
+            iced::widget::text_editor::Position { line: 0, column: 0 }
+        );
+        assert_eq!(cursor.selection, None);
 
         let renderer =
             <Renderer as renderer::Headless>::new(Font::DEFAULT, Pixels(16.0), Some("tiny-skia"))
