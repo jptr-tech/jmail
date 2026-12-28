@@ -19,7 +19,14 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use cosmic::app::{Settings, Task};
-use cosmic::iced::{self, keyboard, window, Length, Size, Subscription};
+use cosmic::iced::advanced::widget::{
+    operation::{
+        scrollable::{AbsoluteOffset, Scrollable},
+        Outcome,
+    },
+    Operation,
+};
+use cosmic::iced::{self, keyboard, window, Length, Rectangle, Size, Subscription, Vector};
 use cosmic::{executor, widget, Action, Application, ApplicationExt, Core, Element};
 use jmail_core::{
     Account, AccountId, Address, Attachment, ContactIndex, Db, Event, Flags, Folder, FolderId,
@@ -1055,6 +1062,59 @@ fn scroll_reader_to_bottom() -> Task<Message> {
     .map(Action::App)
 }
 
+struct ScrollToComposer {
+    scroller: iced::id::Id,
+    composer: iced::id::Id,
+    composer_top: Option<f32>,
+}
+
+impl Operation<()> for ScrollToComposer {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::id::Id>, bounds: Rectangle) {
+        if id == Some(&self.composer) {
+            self.composer_top = Some(bounds.y);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::id::Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        _translation: Vector,
+        state: &mut dyn Scrollable,
+    ) {
+        if id != Some(&self.scroller) {
+            return;
+        }
+        let Some(composer_top) = self.composer_top else {
+            return;
+        };
+        let top = (composer_top - content_bounds.y - 16.0).max(0.0);
+        let max_scroll = (content_bounds.height - bounds.height).max(0.0);
+        state.scroll_to(AbsoluteOffset {
+            x: None,
+            y: Some(top.min(max_scroll)),
+        });
+    }
+
+    fn finish(&self) -> Outcome<()> {
+        Outcome::Some(())
+    }
+}
+
+fn scroll_reader_to_composer() -> Task<Message> {
+    iced::advanced::widget::operate(ScrollToComposer {
+        scroller: iced::id::Id::new(mail_ui::READER_SCROLL_ID),
+        composer: iced::id::Id::new(mail_ui::COMPOSER_ID),
+        composer_top: None,
+    })
+    .map(|()| Action::App(Message::Ignore))
+}
+
 fn button<'a>(
     label: impl Into<std::borrow::Cow<'a, str>>,
     message: Message,
@@ -1140,5 +1200,123 @@ mod onboarding_tests {
         let _ = app.update(Message::CloseSetup);
         assert!(app.dialog().is_none());
         assert!(app.page == Page::Mail);
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+    use cosmic::iced::advanced::widget::Tree;
+    use cosmic::iced::advanced::{layout, renderer, Layout};
+    use cosmic::iced::{Font, Pixels};
+    use cosmic::Renderer;
+
+    struct MeasureScroll {
+        scroller: iced::id::Id,
+        composer: iced::id::Id,
+        translation_y: Option<f32>,
+        bounds: Option<Rectangle>,
+        content_bounds: Option<Rectangle>,
+        composer_bounds: Option<Rectangle>,
+    }
+
+    impl Operation<()> for MeasureScroll {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+            operate(self);
+        }
+
+        fn container(&mut self, id: Option<&iced::id::Id>, bounds: Rectangle) {
+            if id == Some(&self.composer) {
+                self.composer_bounds = Some(bounds);
+            }
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&iced::id::Id>,
+            bounds: Rectangle,
+            content_bounds: Rectangle,
+            translation: Vector,
+            _state: &mut dyn Scrollable,
+        ) {
+            if id == Some(&self.scroller) {
+                self.translation_y = Some(translation.y);
+                self.bounds = Some(bounds);
+                self.content_bounds = Some(content_bounds);
+            }
+        }
+
+        fn finish(&self) -> Outcome<()> {
+            Outcome::Some(())
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_reply_scrolls_the_composer_into_view() {
+        let db = Db::open_in_memory().unwrap();
+        db.seed_demo().unwrap();
+        let (mut app, _startup) = Jmail::init(Core::default(), db.clone());
+        app.list = db.threads(ThreadFilter::Unified, LIMIT).unwrap();
+        let first = app.list[0].message.id;
+        app.window_height = 800.0;
+        app.narrow = false;
+        let _ = app.update(Message::Select(first));
+        let _ = app.update(Message::Compose(ComposeMode::Reply));
+        assert!(app.composer.is_some());
+
+        let renderer =
+            <Renderer as renderer::Headless>::new(Font::DEFAULT, Pixels(16.0), Some("tiny-skia"))
+                .await
+                .unwrap();
+        let mut view = app.view();
+        let size = Size::new(1200.0, 800.0);
+        let mut tree = Tree::new(view.as_widget());
+        let node = view.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, size),
+        );
+        let root = Layout::new(&node);
+
+        let scroller = iced::id::Id::new(mail_ui::READER_SCROLL_ID);
+        let composer = iced::id::Id::new(mail_ui::COMPOSER_ID);
+        let mut scroll = ScrollToComposer {
+            scroller: scroller.clone(),
+            composer: composer.clone(),
+            composer_top: None,
+        };
+        view.as_widget_mut()
+            .operate(&mut tree, root, &renderer, &mut scroll);
+        assert!(scroll.composer_top.is_some());
+
+        let mut measure = MeasureScroll {
+            scroller,
+            composer,
+            translation_y: None,
+            bounds: None,
+            content_bounds: None,
+            composer_bounds: None,
+        };
+        view.as_widget_mut()
+            .operate(&mut tree, root, &renderer, &mut measure);
+
+        let translation = measure.translation_y.expect("reader scroll offset");
+        let bounds = measure.bounds.expect("reader viewport bounds");
+        let composer_bounds = measure.composer_bounds.expect("composer bounds");
+        assert!(translation > 0.0, "reply should scroll down");
+        let visible_top = composer_bounds.y - translation;
+        let visible_bottom = composer_bounds.y + composer_bounds.height - translation;
+        assert!(
+            visible_top >= bounds.y - 0.5,
+            "composer top {visible_top} should be inside viewport from {}",
+            bounds.y
+        );
+        if composer_bounds.height <= bounds.height {
+            assert!(
+                visible_bottom <= bounds.y + bounds.height + 0.5,
+                "composer bottom {visible_bottom} should be inside viewport ending at {}",
+                bounds.y + bounds.height
+            );
+        }
     }
 }

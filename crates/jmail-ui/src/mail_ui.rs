@@ -324,7 +324,10 @@ impl Jmail {
                 .spacing(20)
                 .push(self.reading(mail, &self.conversation, true));
             if let Some(composer) = &self.composer {
-                content = content.push(composer.view(&self.accounts, &self.contacts));
+                content = content.push(
+                    widget::container(composer.view(&self.accounts, &self.contacts))
+                        .id(iced::id::Id::new(COMPOSER_ID)),
+                );
             }
             pane = pane.push(reader_scroll(content));
         } else if let Some(composer) = &self.composer {
@@ -836,6 +839,7 @@ fn styled_span(
 }
 
 pub(super) const READER_SCROLL_ID: &str = "jmail-reader-scroll";
+pub(super) const COMPOSER_ID: &str = "jmail-composer";
 
 fn reader_scroll<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let page = widget::container(content)

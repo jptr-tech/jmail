@@ -604,6 +604,14 @@ impl Jmail {
         self.composer = Some(Composer::new(&self.db, account, mode, target, &own));
         self.contacts.history = ContactIndex::load_history(&self.db).unwrap_or_default();
         self.page = Page::Mail;
+        let mut task = if matches!(
+            mode,
+            ComposeMode::Reply | ComposeMode::ReplyAll | ComposeMode::Forward
+        ) {
+            scroll_reader_to_composer()
+        } else {
+            Task::none()
+        };
         if self
             .contact_refresh
             .is_none_or(|when| when.elapsed() > Duration::from_secs(120))
@@ -613,10 +621,10 @@ impl Jmail {
                 folder: SpecialUse::Sent,
             });
             if self.use_contacts {
-                return refresh_contacts();
+                task = Task::batch([task, refresh_contacts()]);
             }
         }
-        Task::none()
+        task
     }
 
     pub(super) fn submit(&mut self, draft: bool) -> bool {
